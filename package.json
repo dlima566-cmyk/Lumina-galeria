@@ -1,0 +1,11 @@
+{
+  "name": "lumina-galeria",
+  "version": "1.0.0",
+  "description": "Lumina Galeria de Fotos e Vídeos para Android",
+  "private": true,
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  }
+}
