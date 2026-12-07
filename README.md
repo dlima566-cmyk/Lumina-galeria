@@ -12,6 +12,12 @@ Tema escuro `#090B10`, em português.
   MediaStore — fotos e vídeos, com nome, data, tamanho, álbum/pasta, resolução
   e duração. Permissões pedidas em runtime: `READ_MEDIA_IMAGES` e
   `READ_MEDIA_VIDEO` (Android 13+) ou `READ_EXTERNAL_STORAGE` (versões antigas).
+  **O app carrega todas as fotos e vídeos automaticamente ao abrir**, sem o
+  usuário precisar selecionar ou importar nada: verifica a permissão real,
+  pede sozinho quando preciso e re-escaneia ao voltar ao primeiro plano. Se o
+  Android conceder só acesso parcial (Android 14+, `READ_MEDIA_VISUAL_USER_SELECTED`),
+  o app mostra um aviso com botões para permitir todas as mídias ou abrir as
+  configurações do app.
 - **Importação como fallback (web/PWA):** seletor de arquivos do sistema,
   com arquivos persistidos em IndexedDB.
 - Grade com miniaturas e carregamento preguiçoso, indicador de vídeo/duração.
@@ -52,8 +58,10 @@ Notas de build:
 1. Baixe o APK (`app-debug.apk` / `Lumina-Galeria.apk`).
 2. No celular, toque no arquivo e permita **“Instalar apps desconhecidos”**
    quando o Android pedir.
-3. Abra o **Lumina Galeria** e permita o acesso a **Fotos e vídeos**
-   quando solicitado. Sem essa permissão, use o botão **Importar**.
+3. Abra o **Lumina Galeria** e, quando o Android perguntar, escolha
+   **"Permitir tudo"** (acesso a todas as fotos e vídeos). O app carrega tudo
+   sozinho. Se você escolheu antes só algumas fotos, o app mostra um aviso
+   no topo para liberar o acesso total.
 
 ## Limitações conhecidas
 
