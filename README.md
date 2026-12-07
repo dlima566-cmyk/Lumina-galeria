@@ -49,6 +49,10 @@ Tema escuro `#090B10`, em português.
   o resto em lotes em segundo plano; a grade é paginada (~80 por vez, com
   rolagem infinita) e as miniaturas são menores (240px, JPEG 65) com no
   máximo 6 carregando ao mesmo tempo — sem travar a tela.
+- **Compartilhar:** abre o seletor do sistema Android (Intent via FileProvider)
+  com o arquivo de verdade — o plugin nativo `shareMedia` copia a mídia para
+  o cache e gera a URI de conteúdo; importados vão em base64 (até 25 MB).
+  O download só acontece se nenhum compartilhamento estiver disponível.
 
 ## Rodar na web (teste)
 
