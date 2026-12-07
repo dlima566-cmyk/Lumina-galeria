@@ -36,6 +36,10 @@ Tema escuro `#090B10`, em português.
   ocultos e Lixeira persistidos localmente.
 - Topo limpo: só o nome, a busca e uma barra compacta com filtro, ordenação,
   álbum, Lixeira e contagem.
+- **Carregamento rápido:** a grade abre com os ~200 mais recentes e completa
+  o resto em lotes em segundo plano; a grade é paginada (~80 por vez, com
+  rolagem infinita) e as miniaturas são menores (240px, JPEG 65) com no
+  máximo 6 carregando ao mesmo tempo — sem travar a tela.
 
 ## Rodar na web (teste)
 
