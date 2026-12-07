@@ -320,13 +320,85 @@ function pumpThumbs(){
   }
 }
 function thumbFor(item){
-  if(item.blobUrl) return Promise.resolve(item.blobUrl);
-  if(item.source!=='mediastore') return Promise.resolve('');
-  if(thumbCache.has(item.id)) return Promise.resolve(thumbCache.get(item.id));
+  if(item.source==='mediastore'){
+    if(thumbCache.has(item.id)) return Promise.resolve(thumbCache.get(item.id));
+    if(thumbInflight.has(item.id)) return thumbInflight.get(item.id);
+    const p = new Promise((resolve)=>{ thumbWaiters.push({item, resolve}); pumpThumbs(); });
+    thumbInflight.set(item.id, p);
+    return p;
+  }
+  if(item.source==='imported'){
+    // Vídeo importado: gera a miniatura no JS (quadro do vídeo via canvas).
+    // Foto importada: o próprio arquivo (blob) já é a miniatura.
+    if(item.type==='video') return videoPoster(item);
+    return Promise.resolve(item.blobUrl || '');
+  }
+  return Promise.resolve('');
+}
+/* Miniatura de vídeo importado: quadro de ~1s desenhado num canvas 240px.
+   Fila própria com no máximo 2 decodificando ao mesmo tempo (decodificar
+   vídeo é mais pesado que pedir a miniatura ao plugin). Se falhar, '' e o
+   tile mantém o placeholder 🎬 + selo de duração. */
+const posterCache = new Map();
+let posterRunning = 0;
+const posterWaiters = [];
+function pumpPosters(){
+  while(posterRunning < 2 && posterWaiters.length){
+    const job = posterWaiters.shift();
+    posterRunning++;
+    (async()=>{
+      let src = '';
+      try{ src = await makeVideoPoster(job.item); }catch(e){}
+      if(src){
+        if(posterCache.size >= MAX_THUMB_CACHE) posterCache.delete(posterCache.keys().next().value);
+        posterCache.set(job.item.id, src);
+      }
+      thumbInflight.delete(job.item.id);
+      posterRunning--;
+      job.resolve(src);
+      pumpPosters();
+    })();
+  }
+}
+function videoPoster(item){
+  if(posterCache.has(item.id)) return Promise.resolve(posterCache.get(item.id));
   if(thumbInflight.has(item.id)) return thumbInflight.get(item.id);
-  const p = new Promise((resolve)=>{ thumbWaiters.push({item, resolve}); pumpThumbs(); });
+  const p = new Promise((resolve)=>{ posterWaiters.push({item, resolve}); pumpPosters(); });
   thumbInflight.set(item.id, p);
   return p;
+}
+function makeVideoPoster(item){
+  return new Promise((resolve)=>{
+    const url = item.blobUrl;
+    if(!url){ resolve(''); return; }
+    const v = document.createElement('video');
+    v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+    let done = false;
+    const finish = (s)=>{
+      if(done) return; done = true;
+      clearTimeout(timer);
+      try{ v.pause(); }catch(e){}
+      v.removeAttribute('src'); v.load();
+      resolve(s || '');
+    };
+    const timer = setTimeout(()=>finish(''), 8000);
+    v.onerror = ()=>finish('');
+    v.onloadedmetadata = ()=>{
+      try{
+        const d = v.duration;
+        v.currentTime = (isFinite(d) && d > 0) ? Math.min(1, d / 2) : 0;
+      }catch(e){ finish(''); }
+    };
+    v.onseeked = ()=>{
+      try{
+        const w = THUMB_WIDTH, h = Math.max(1, Math.round(THUMB_WIDTH * (v.videoHeight || 240) / (v.videoWidth || 240)));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(v, 0, 0, w, h);
+        finish(c.toDataURL('image/jpeg', THUMB_QUALITY / 100));
+      }catch(e){ finish(''); }
+    };
+    v.src = url;
+  });
 }
 async function fullSrc(item){
   if(item.type==='video' && item.blobUrl) return item.blobUrl;
@@ -404,8 +476,12 @@ const io = new IntersectionObserver((entries)=>{
       if(!src) return;
       const holder=el.querySelector('.ph'); if(holder) holder.remove();
       if(el.querySelector('img')) return;
-      // Vale para foto e vídeo: loadThumbnail gera imagem nos dois casos.
-      const img=document.createElement('img'); img.loading='lazy'; img.decoding='async'; img.alt=item.name; img.src=src; el.prepend(img);
+      // Vale para foto e vídeo: a miniatura chega como imagem nos dois casos
+      // (quadro do vídeo via plugin, ou via canvas para vídeos importados).
+      // O selo de duração/▶ continua no tile, por cima da miniatura.
+      const img=document.createElement('img'); img.loading='lazy'; img.decoding='async'; img.alt=item.name; img.src=src;
+      img.onerror=()=>{ img.remove(); if(!el.querySelector('.ph')){ const ph=document.createElement('span'); ph.className='ph'; ph.textContent = item.type==='video'?'🎬':'🖼️'; el.prepend(ph); } };
+      el.prepend(img);
     });
   }
 },{rootMargin:'400px'});
