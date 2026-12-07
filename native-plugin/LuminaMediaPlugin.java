@@ -363,8 +363,11 @@ public class LuminaMediaPlugin extends Plugin {
             MediaStore.Files.FileColumns.WIDTH,
             MediaStore.Files.FileColumns.HEIGHT,
             MediaStore.Files.FileColumns.DURATION,
-            MediaStore.Files.FileColumns.LATITUDE,
-            MediaStore.Files.FileColumns.LONGITUDE,
+            // FileColumns/MediaColumns não definem LATITUDE/LONGITUDE (só
+            // Images.ImageColumns e Video.VideoColumns as têm); o nome da
+            // coluna subjacente na tabela Files é o mesmo: "latitude".
+            "latitude",
+            "longitude",
             MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
             MediaStore.Files.FileColumns.MEDIA_TYPE
         };
@@ -393,8 +396,8 @@ public class LuminaMediaPlugin extends Plugin {
             int durCol = c.getColumnIndex(MediaStore.Files.FileColumns.DURATION);
             int bucketCol = c.getColumnIndex(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME);
             int mediaTypeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE);
-            int latCol = c.getColumnIndex(MediaStore.Files.FileColumns.LATITUDE);
-            int lngCol = c.getColumnIndex(MediaStore.Files.FileColumns.LONGITUDE);
+            int latCol = c.getColumnIndex("latitude");
+            int lngCol = c.getColumnIndex("longitude");
             if (idCol < 0 || mediaTypeCol < 0) {
                 errors.add("files: colunas _ID/MEDIA_TYPE ausentes");
                 return 0;
