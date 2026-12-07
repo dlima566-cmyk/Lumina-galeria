@@ -28,6 +28,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -475,7 +477,11 @@ public class LuminaMediaPlugin extends Plugin {
             ArrayList<Uri> contentUris = new ArrayList<>();
             ArrayList<String> mimeTypes = new ArrayList<>();
             for (int i = 0; i < items.length(); i++) {
-                JSObject item = items.getJSONObject(i);
+                // JSONArray.getJSONObject devolve JSONObject (não JSObject):
+                // JSArray não sobrescreve o método, então não dá para atribuir
+                // direto a JSObject sem cast — e o cast falharia em runtime,
+                // porque os elementos são JSONObject comuns.
+                JSONObject item = items.getJSONObject(i);
                 if (item == null) continue;
                 String name = item.getString("name");
                 if (name == null || name.isEmpty()) name = "lumina-" + System.currentTimeMillis() + "-" + i;
