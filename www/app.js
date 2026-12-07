@@ -17,6 +17,9 @@ let albums = JSON.parse(localStorage.getItem('lumina:albums') || '[]'); // {id,n
 let filter = 'all', albumFilter = 'all', query = '', sortKey = 'date-desc';
 let selecting = false, selected = new Set();
 let viewerIndex = -1, zoom = 1, lastTap = 0;
+// Estado do acesso automático à galeria do sistema:
+let permState = 'unknown';   // 'granted' | 'limited' | 'denied' | 'unknown'
+let loadingMedia = false, mediaScanned = false, scanning = false, lastScanAt = 0;
 const thumbCache = new Map();
 const blobUrls = new Map();
 
@@ -36,25 +39,106 @@ async function idbAll(){ const d=await db(); return new Promise((res,rej)=>{ con
 async function idbDel(id){ const d=await db(); return new Promise((res,rej)=>{ const tx=d.transaction('media','readwrite'); tx.objectStore('media').delete(id); tx.oncomplete=res; tx.onerror=()=>rej(tx.error); }); }
 
 /* ---------- MediaStore nativo ---------- */
+/* Estado real da permissão (nunca assume concedida). */
+async function getPermState(){
+  const plugin = LuminaMedia();
+  if(!plugin) return {state:'unknown', granted:false, limited:false, denied:false};
+  try{
+    if(plugin.checkPermissions){
+      const r = await plugin.checkPermissions();
+      const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
+      return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
+    }
+    if(plugin.requestPermissions){
+      const r = await plugin.requestPermissions();
+      const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
+      return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
+    }
+  }catch(e){}
+  return {state:'unknown', granted:false, limited:false, denied:false};
+}
+function updatePermBanner(){
+  const banner = $('#permBanner'); if(!banner) return;
+  // Só aparece quando o acesso NÃO é total: o usuário precisa liberar tudo
+  // para ver as fotos e vídeos automaticamente, sem selecionar nada.
+  if(isNative() && (permState==='limited' || permState==='denied') && mediaScanned){
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+  }
+}
+async function openAppSettings(){
+  const plugin = LuminaMedia();
+  if(plugin && plugin.openSettings){ try{ await plugin.openSettings(); return; }catch(e){} }
+  toast('Abra as configurações do app e permita o acesso a todas as fotos e vídeos.');
+}
+/* Lê o MediaStore e SUBSTITUI a lista do sistema (não soma): assim a grade
+   sempre reflete o aparelho — fotos novas e mudança de permissão. */
 async function scanDeviceMedia(){
   const plugin = LuminaMedia();
-  if(!plugin || !plugin.listMedia) return {ok:false, reason:'plugin ausente'};
+  if(!plugin || !plugin.listMedia) return {ok:false, reason:'plugin ausente', total:0};
   try{
-    if(plugin.requestPermissions){ try{ await plugin.requestPermissions(); }catch(e){} }
     const r = await plugin.listMedia({limit: 2000});
     const list = r.items || r.media || r || [];
-    if(!Array.isArray(list)) return {ok:false, reason:'resposta inválida'};
+    if(!Array.isArray(list)) return {ok:false, reason:'resposta inválida', total:0};
+    items = items.filter(x=>x.source!=='mediastore');
     let added = 0;
     for(const m of list){
       const uri = m.uri || m.contentUri || '';
       const id = 'ms:' + (m.id || uri);
-      if(items.some(x=>x.id===id)) continue;
       const type = (m.type || (String(m.mimeType||'').startsWith('video')?'video':'image'));
       items.push({id, name:m.name||m.displayName||('Mídia '+(added+1)), type, mime:m.mimeType||'', size:Number(m.size)||0, date:Number(m.dateTaken||m.dateAdded||m.dateModified||0)* (Number(m.dateTaken||0)>1e12?1:1000) || Date.now(), width:Number(m.width)||0, height:Number(m.height)||0, duration:Number(m.duration)||0, album:m.album||m.bucket||'Câmera', source:'mediastore', uri, path:m.path||''});
       added++;
     }
-    return {ok:true, added};
-  }catch(e){ return {ok:false, reason:String(e && e.message || e)}; }
+    return {ok:true, added, total:list.length};
+  }catch(e){ return {ok:false, reason:String(e && e.message || e), total:0}; }
+}
+/* Fluxo automático: verifica a permissão real, pede sozinho se preciso,
+   escaneia tudo e, se voltar 0 com permissão total, tenta de novo. */
+async function ensurePermissionsAndScan(){
+  if(!isNative() || scanning) return;
+  scanning = true; loadingMedia = true;
+  hintEl.textContent = 'Carregando todas as fotos e vídeos do aparelho automaticamente…';
+  render();
+  try{
+    let st = await getPermState();
+    if(st.state !== 'granted'){
+      // Pede automaticamente, sem o usuário ter que tocar em nada.
+      const plugin = LuminaMedia();
+      if(plugin && plugin.requestPermissions){ try{ await plugin.requestPermissions(); }catch(e){} }
+      st = await getPermState();
+    }
+    permState = st.state;
+    updatePermBanner();
+    let r = await scanDeviceMedia();
+    if(r.ok && r.total===0 && permState==='granted'){
+      // MediaStore pode demorar a responder na primeira abertura: tenta de novo.
+      await new Promise(res=>setTimeout(res, 1500));
+      r = await scanDeviceMedia();
+    }
+    lastScanAt = Date.now();
+    mediaScanned = true;
+    if(r.ok){
+      hintEl.textContent = items.filter(x=>x.source==='mediastore').length
+        ? 'Todas as fotos e vídeos do aparelho carregados automaticamente.'
+        : (permState==='granted' ? 'Nenhuma foto ou vídeo encontrado no aparelho.' : 'Mostrando só as mídias permitidas. Libere o acesso total para ver tudo automaticamente.');
+    } else {
+      hintEl.textContent = 'Não foi possível ler a galeria do sistema ('+r.reason+').';
+    }
+  } finally {
+    scanning = false; loadingMedia = false;
+    updatePermBanner();
+    render();
+  }
+}
+/* Re-escaneia quando o app volta ao primeiro plano (ex.: o usuário mudou
+   a permissão nas Configurações ou tirou fotos novas). */
+let resumeTimer = null;
+function onAppResume(){
+  if(!isNative() || document.hidden) return;
+  if(Date.now() - lastScanAt < 3000) return; // evita varreduras em rajada
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(()=>{ ensurePermissionsAndScan(); }, 300);
 }
 async function thumbFor(item){
   if(item.blobUrl) return item.blobUrl;
@@ -158,8 +242,17 @@ function render(){
   // grade
   grid.innerHTML='';
   if(!items.length){
-    grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Sua galeria está vazia</h2><p>Importe fotos e vídeos do aparelho ou toque em Atualizar para ler a galeria do sistema no Android.<br>Suas mídias ficam no seu aparelho — nada é enviado para nenhum servidor.</p><button class="btn primary" id="btnEmptyImport">Importar fotos e vídeos</button></div>`;
-    const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
+    if(loadingMedia){
+      grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Carregando todas as fotos e vídeos…</h2><p>Buscando as mídias do aparelho automaticamente — não precisa selecionar nada.</p></div>`;
+    } else if(permState==='limited' || permState==='denied'){
+      grid.innerHTML = `<div class="empty"><div class="big">🔒</div><h2>Libere o acesso a todas as mídias</h2><p>O aparelho só está mostrando algumas fotos e vídeos. Para ver tudo automaticamente, permita o acesso a todas as fotos e vídeos.</p><button class="btn primary" id="btnEmptyAllow">Permitir todas as fotos</button> <button class="btn" id="btnEmptySettings">Abrir configurações</button><p style="margin-top:14px"><button class="btn" id="btnEmptyImport">Importar arquivos</button></p></div>`;
+      const a=$('#btnEmptyAllow'); if(a) a.onclick=async()=>{ await ensurePermissionsAndScan(); };
+      const s=$('#btnEmptySettings'); if(s) s.onclick=()=>openAppSettings();
+      const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
+    } else {
+      grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Nenhuma foto ou vídeo encontrado</h2><p>Não há mídias no aparelho no momento. Suas mídias ficam no seu aparelho — nada é enviado para nenhum servidor.</p><button class="btn" id="btnEmptyImport">Importar arquivos</button></div>`;
+      const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
+    }
   } else if(!list.length){
     grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>Ajuste a busca, o filtro ou o álbum selecionado.</p></div>`;
   }
@@ -271,10 +364,8 @@ async function init(){
   $('#fileInput').onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
   $('#btnRefresh').onclick=async()=>{
     hintEl.textContent='Atualizando galeria do sistema…';
-    const r=await scanDeviceMedia();
-    if(r.ok){ hintEl.textContent = r.added? `Galeria do sistema carregada (${r.added} novo(s)).` : 'Galeria do sistema atualizada — nenhum item novo.'; toast('Galeria atualizada.'); }
-    else { hintEl.textContent='Não foi possível ler a galeria do sistema ('+r.reason+'). Use Importar para escolher arquivos.'; toast('Acesso à galeria do sistema indisponível — use Importar.'); }
-    render();
+    await ensurePermissionsAndScan();
+    if(mediaScanned) toast('Galeria atualizada.');
   };
   $('#btnSelect').onclick=()=>{ selecting=!selecting; if(!selecting) selected.clear(); render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
@@ -301,13 +392,27 @@ async function init(){
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
   document.addEventListener('keydown',(e)=>{ if(!$('#viewer').classList.contains('open')) return; if(e.key==='Escape') closeViewer(); if(e.key==='ArrowLeft') navViewer(-1); if(e.key==='ArrowRight') navViewer(1); });
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('./sw.js'); }catch(e){} }
+  // Filtro padrão: tudo (fotos + vídeos), sem álbum pré-selecionado, mais recentes primeiro.
+  filter = 'all'; albumFilter = 'all'; sortKey = 'date-desc';
+  $$('.tab').forEach(x=>x.classList.toggle('active', x.dataset.filter==='all'));
+  $('#sort').value = 'date-desc';
+  // Banner de acesso total: re-pede a permissão ou abre as configurações.
+  const allowBtn = $('#btnAllowAll'); if(allowBtn) allowBtn.onclick=async()=>{ await ensurePermissionsAndScan(); };
+  const settingsBtn = $('#btnOpenSettings'); if(settingsBtn) settingsBtn.onclick=()=>openAppSettings();
+  // Re-escaneia quando o app volta ao primeiro plano.
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) onAppResume(); });
+  window.addEventListener('focus', ()=>{ onAppResume(); });
+  try{
+    const AppPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if(AppPlugin && AppPlugin.addListener) AppPlugin.addListener('resume', ()=>{ onAppResume(); });
+  }catch(e){}
   await loadImported();
   render();
-  // Tentativa automática de ler a galeria do sistema no Android
+  // Carrega TODAS as fotos e vídeos do aparelho automaticamente na abertura,
+  // pedindo a permissão sozinho quando preciso — sem o usuário selecionar nada.
   if(isNative()){
-    const r=await scanDeviceMedia();
-    if(r.ok && r.added){ hintEl.textContent='Galeria do sistema carregada ('+r.added+' item(ns)).'; render(); }
-    else if(!r.ok){ hintEl.textContent='Para ver as fotos do aparelho, toque em Atualizar e permita o acesso às fotos e vídeos.'; }
+    hintEl.textContent = 'Carregando todas as fotos e vídeos do aparelho automaticamente…';
+    await ensurePermissionsAndScan();
   }
 }
 document.addEventListener('DOMContentLoaded', init);
