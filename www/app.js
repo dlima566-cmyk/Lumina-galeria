@@ -6,7 +6,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.1.6';
+const APP_VERSION = '2.1.7';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -618,7 +618,8 @@ function makeTile(it, idx){
     (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
     `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
   btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(idx); } };
-  // Toque longo (~500ms) entra no modo de seleção — sem botão "Selecionar" no topo.
+  // Toque longo (~500ms) também entra no modo de seleção; o botão
+  // "✓ Selecionar" da barra de ferramentas faz o mesmo.
   let lpTimer=null, lpFired=false;
   btn.addEventListener('pointerdown',()=>{ lpFired=false; clearTimeout(lpTimer); lpTimer=setTimeout(()=>{ lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },500); });
   btn.addEventListener('pointerup',()=>clearTimeout(lpTimer));
@@ -686,9 +687,9 @@ function updateTileState(id){
 }
 function updateSelectBar(){
   const bar=$('#selectBar');
-  if(selecting && selected.size){ bar.classList.add('show'); $('#selCount').textContent = selected.size+' selecionado(s)'; }
+  if(selecting){ bar.classList.add('show'); $('#selCount').textContent = selected.size+' selecionado(s)'; }
   else bar.classList.remove('show');
-  const bs=$('#btnSelect'); if(bs) bs.textContent = selecting ? 'Concluir' : 'Selecionar';
+  const bs=$('#btnSelect'); if(bs) bs.textContent = selecting ? 'Concluir' : '✓ Selecionar';
 }
 function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); updateTileState(id); updateSelectBar(); }
 
@@ -1002,7 +1003,10 @@ function showDetails(it){
 async function init(){
   // Importar continua só pelo botão "Importar arquivos" do estado vazio;
   // Atualizar não precisa de botão (o app reescaneia sozinho ao abrir e ao
-  // voltar ao primeiro plano); Selecionar é pelo toque longo na grade.
+  // voltar ao primeiro plano); Selecionar é pelo botão "✓ Selecionar" da
+  // barra de ferramentas ou pelo toque longo na grade.
+  const selBtn=$('#btnSelect'); if(selBtn) selBtn.onclick=()=>{ if(selecting){ selecting=false; selected.clear(); } else { selecting=true; } render(); };
+  const selAllBtn=$('#btnSelectAll'); if(selAllBtn) selAllBtn.onclick=()=>{ if(!selecting) selecting=true; visibleItems().forEach(it=>selected.add(it.id)); render(); };
   const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
   const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; pageTarget=PAGE_SIZE; render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
