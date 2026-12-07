@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Lumina — Galeria de Fotos &amp; Vídeos</title>
+<meta name="theme-color" content="#090B10" />
+<meta name="mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="manifest.json" />
+<link rel="icon" type="image/svg+xml" href="icon.svg" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="logo">
+        <div class="logo-mark" aria-hidden="true">🖼️</div>
+        <div><h1>Lumina</h1><p>Galeria de Fotos &amp; Vídeos</p></div>
+      </div>
+      <label class="search">🔍 <input id="search" type="search" placeholder="Buscar por nome ou data…" aria-label="Buscar na galeria" /></label>
+      <button class="btn primary" id="btnImport">＋ Importar</button>
+      <button class="btn" id="btnRefresh" title="Atualizar galeria">↻ Atualizar</button>
+      <button class="btn" id="btnSelect">Selecionar</button>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Filtro de mídia">
+      <button class="tab active" data-filter="all">Todos</button>
+      <button class="tab" data-filter="image">📷 Fotos</button>
+      <button class="tab" data-filter="video">🎬 Vídeos</button>
+      <button class="tab" data-filter="fav">⭐ Favoritos</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="toolbar">
+    <select id="sort" aria-label="Ordenar">
+      <option value="date-desc">Mais recentes</option>
+      <option value="date-asc">Mais antigas</option>
+      <option value="name-asc">Nome (A–Z)</option>
+      <option value="name-desc">Nome (Z–A)</option>
+      <option value="size-desc">Maior tamanho</option>
+      <option value="size-asc">Menor tamanho</option>
+    </select>
+    <button class="btn ghost" id="btnAlbum">＋ Álbum</button>
+    <span class="count" id="count"></span>
+  </div>
+  <p class="hint" id="sourceHint">Toque em Importar para escolher fotos e vídeos do aparelho, ou em Atualizar para ler a galeria do sistema (Android).</p>
+  <div class="albums" id="albums"></div>
+  <section id="grid" aria-label="Grade de mídias"></section>
+</main>
+
+<input type="file" id="fileInput" accept="image/*,video/*" multiple hidden />
+
+<div id="selectBar">
+  <span class="n" id="selCount">0 selecionados</span>
+  <button class="btn" id="btnShareSel">Compartilhar</button>
+  <button class="btn" id="btnFavSel">Favoritar</button>
+  <button class="btn" id="btnDelSel">Excluir</button>
+  <button class="btn ghost" id="btnCancelSel">Cancelar</button>
+</div>
+
+<div class="modal" id="detailsModal" role="dialog" aria-modal="true" aria-label="Detalhes">
+  <div class="card">
+    <h3>Detalhes</h3>
+    <dl class="kv" id="detailsBody"></dl>
+    <div class="row"><button class="btn" id="btnCloseDetails">Fechar</button></div>
+  </div>
+</div>
+
+<div class="modal" id="albumModal" role="dialog" aria-modal="true" aria-label="Novo álbum">
+  <div class="card">
+    <h3>Novo álbum</h3>
+    <p>Crie um álbum e depois adicione mídias a ele pela seleção múltipla ou pelo visualizador.</p>
+    <input type="text" id="albumName" placeholder="Nome do álbum" maxlength="60" />
+    <div class="row">
+      <button class="btn ghost" id="btnCancelAlbum">Cancelar</button>
+      <button class="btn primary" id="btnSaveAlbum">Criar álbum</button>
+    </div>
+  </div>
+</div>
+
+<div id="viewer" role="dialog" aria-modal="true" aria-label="Visualizador">
+  <div class="v-top">
+    <button class="v-btn" id="btnCloseViewer" aria-label="Fechar">✕</button>
+    <span class="sp" id="viewerTitle"></span>
+    <button class="v-btn" id="btnZoomOut" aria-label="Diminuir zoom">−</button>
+    <button class="v-btn" id="btnZoomIn" aria-label="Aumentar zoom">＋</button>
+  </div>
+  <div class="v-stage" id="stage"></div>
+  <div class="v-bottom">
+    <button class="btn" id="btnPrev">‹ Anterior</button>
+    <button class="btn" id="btnFav">⭐ Favorito</button>
+    <button class="btn" id="btnShare">Compartilhar</button>
+    <button class="btn" id="btnDetails">Detalhes</button>
+    <button class="btn" id="btnDelete">Excluir</button>
+    <button class="btn" id="btnNext">Próxima ›</button>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
