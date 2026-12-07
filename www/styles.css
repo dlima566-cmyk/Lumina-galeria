@@ -60,8 +60,13 @@ header{position:sticky;top:0;z-index:30;background:rgba(17,21,30,.92);backdrop-f
 .v-btn{background:rgba(255,255,255,.12);border:0;color:#fff;width:38px;height:38px;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center}
 .v-stage{flex:1;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative;touch-action:none}
 .v-stage img,.v-stage video{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;transition:transform .12s ease;will-change:transform}
-.v-bottom{display:flex;gap:8px;padding:12px;justify-content:center;background:rgba(0,0,0,.7);flex-wrap:wrap}
-.v-bottom .btn{background:rgba(255,255,255,.12);border-color:transparent;color:#fff}
+/* Menu ⋮ do visualizador: as ações que ficavam na barra de baixo (.v-bottom,
+   removida) agora vivem aqui, escondidas — abre pelo botão ⋮ no topo. */
+.v-menu{position:absolute;top:60px;right:12px;z-index:85;display:none;flex-direction:column;min-width:190px;background:#11151D;border:1px solid #1F2937;border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.6)}
+.v-menu.open{display:flex}
+.v-menu-item{background:transparent;border:0;color:#E2E8F0;text-align:left;font-size:14px;padding:11px 12px;border-radius:8px;cursor:pointer}
+.v-menu-item:hover,.v-menu-item:active{background:rgba(255,255,255,.1)}
+.v-menu-item.danger{color:#FCA5A5}
 #selectBar{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:70;background:var(--panel);border:1px solid var(--border);border-radius:999px;padding:8px 10px;display:none;gap:6px;align-items:center;box-shadow:0 12px 32px rgba(0,0,0,.5);max-width:94vw;flex-wrap:wrap;justify-content:center}
 #selectBar.show{display:flex}
 #selectBar .n{font-size:13px;font-weight:700;padding:0 6px}
