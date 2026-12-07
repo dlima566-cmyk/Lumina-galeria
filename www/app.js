@@ -6,7 +6,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.1.8';
+const APP_VERSION = '2.1.9';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -618,13 +618,15 @@ function makeTile(it, idx){
     (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
     `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
   btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(idx); } };
-  // Toque longo (~500ms) também entra no modo de seleção; o botão
-  // "✓ Selecionar" da barra de ferramentas faz o mesmo.
-  let lpTimer=null, lpFired=false;
-  btn.addEventListener('pointerdown',()=>{ lpFired=false; clearTimeout(lpTimer); lpTimer=setTimeout(()=>{ lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },500); });
-  btn.addEventListener('pointerup',()=>clearTimeout(lpTimer));
-  btn.addEventListener('pointerleave',()=>clearTimeout(lpTimer));
-  btn.addEventListener('pointercancel',()=>clearTimeout(lpTimer));
+  // Segurar na imagem (~450ms, sem mover o dedo) marca/desmarca o item.
+  // Mover o dedo mais de ~12px cancela: rolar a grade nunca marca sem querer.
+  let lpTimer=null, lpFired=false, lpX=0, lpY=0;
+  const cancelLp=()=>{ clearTimeout(lpTimer); lpTimer=null; btn.classList.remove('pressing'); };
+  btn.addEventListener('pointerdown',(e)=>{ lpFired=false; lpX=e.clientX; lpY=e.clientY; clearTimeout(lpTimer); btn.classList.add('pressing'); lpTimer=setTimeout(()=>{ lpTimer=null; btn.classList.remove('pressing'); if(navigator.vibrate) navigator.vibrate(15); lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },450); });
+  btn.addEventListener('pointermove',(e)=>{ if(lpTimer && (Math.abs(e.clientX-lpX)>12 || Math.abs(e.clientY-lpY)>12)) cancelLp(); });
+  btn.addEventListener('pointerup',cancelLp);
+  btn.addEventListener('pointerleave',cancelLp);
+  btn.addEventListener('pointercancel',cancelLp);
   btn.addEventListener('contextmenu',(e)=>{ e.preventDefault(); });
   return btn;
 }
@@ -689,7 +691,6 @@ function updateSelectBar(){
   const bar=$('#selectBar');
   if(selecting){ bar.classList.add('show'); $('#selCount').textContent = selected.size+' selecionado(s)'; }
   else bar.classList.remove('show');
-  const bs=$('#btnSelect'); if(bs) bs.textContent = selecting ? 'Concluir' : '✓ Selecionar';
 }
 function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); updateTileState(id); updateSelectBar(); }
 
@@ -1052,10 +1053,8 @@ function showDetails(it){
 async function init(){
   // Importar continua só pelo botão "Importar arquivos" do estado vazio;
   // Atualizar não precisa de botão (o app reescaneia sozinho ao abrir e ao
-  // voltar ao primeiro plano); Selecionar é pelo botão "✓ Selecionar" da
-  // barra de ferramentas ou pelo toque longo na grade.
-  const selBtn=$('#btnSelect'); if(selBtn) selBtn.onclick=()=>{ if(selecting){ selecting=false; selected.clear(); } else { selecting=true; } render(); };
-  const selAllBtn=$('#btnSelectAll'); if(selAllBtn) selAllBtn.onclick=()=>{ if(!selecting) selecting=true; visibleItems().forEach(it=>selected.add(it.id)); render(); };
+  // voltar ao primeiro plano); selecionar é só segurando na imagem
+  // (toque longo) na grade.
   const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
   const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; pageTarget=PAGE_SIZE; render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
