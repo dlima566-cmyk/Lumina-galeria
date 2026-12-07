@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
@@ -361,18 +362,52 @@ public class LuminaMediaPlugin extends Plugin {
         if (uriStr == null) { call.reject("uri ausente"); return; }
         try {
             Uri uri = Uri.parse(uriStr);
+            Bitmap bmp = null;
             if (Build.VERSION.SDK_INT >= 29) {
-                Bitmap bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(width, width), null);
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos);
-                JSObject ret = new JSObject();
-                ret.put("base64", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
-                call.resolve(ret);
-            } else {
-                call.reject("miniaturas exigem Android 10+");
+                try {
+                    bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(width, width), null);
+                } catch (Exception ignored) {
+                    // Cai para o fallback com MediaMetadataRetriever abaixo.
+                }
             }
+            if (bmp == null) {
+                // Fallback: loadThumbnail falha/devolve nulo em alguns vídeos
+                // (e em fotos sem miniatura) — extrai um quadro do arquivo.
+                bmp = frameFallback(uri, width);
+            }
+            if (bmp == null) { call.reject("Não foi possível gerar a miniatura"); return; }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos);
+            bmp.recycle();
+            JSObject ret = new JSObject();
+            ret.put("base64", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
+            call.resolve(ret);
         } catch (Exception e) {
             call.reject("Não foi possível gerar a miniatura: " + e.getMessage());
+        }
+    }
+
+    /** Quadro de vídeo (ou imagem) via MediaMetadataRetriever, reduzido para
+     *  o width pedido, quando o loadThumbnail não devolve nada. Em vídeos,
+     *  pega o quadro de ~1s (ou o primeiro, se o vídeo for mais curto). */
+    private Bitmap frameFallback(Uri uri, int width) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(getContext(), uri);
+            Bitmap frame = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) return null;
+            int w = frame.getWidth(), h = frame.getHeight();
+            if (w <= 0 || h <= 0) { frame.recycle(); return null; }
+            float scale = Math.min((float) width / w, (float) width / h);
+            if (scale >= 1f) return frame; // já é pequeno: usa como está
+            Bitmap scaled = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+            frame.recycle();
+            return scaled;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) {}
         }
     }
 
