@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>Lumina — Galeria de Fotos &amp; Vídeos</title>
-<meta name="theme-color" content="#090B10" />
+<meta name="theme-color" content="#131314" />
 <meta name="mobile-web-app-capable" content="yes" />
 <link rel="manifest" href="manifest.json" />
 <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -14,45 +14,80 @@
 <header>
   <div class="wrap">
     <div class="topbar">
-      <div class="logo">
-        <div class="logo-mark" aria-hidden="true">🖼️</div>
-        <div><h1>Lumina</h1><p>Galeria de Fotos &amp; Vídeos</p></div>
-      </div>
-      <label class="search">🔍 <input id="search" type="search" placeholder="Buscar por nome ou data…" aria-label="Buscar na galeria" /></label>
+      <button class="search-pill" id="searchPill" aria-label="Pesquisar no Lumina">🔍 Pesquisar no Lumina</button>
     </div>
   </div>
 </header>
 
 <main class="wrap">
-  <div class="toolbar">
-    <select id="filter" aria-label="Filtrar mídia">
-      <option value="all">Todos</option>
-      <option value="image">Fotos</option>
-      <option value="video">Vídeos</option>
-      <option value="fav">Favoritos</option>
-      <option value="hidden">Ocultos</option>
-    </select>
-    <select id="sort" aria-label="Ordenar">
-      <option value="date-desc">Mais recentes</option>
-      <option value="date-asc">Mais antigas</option>
-      <option value="name-asc">Nome (A–Z)</option>
-      <option value="name-desc">Nome (Z–A)</option>
-      <option value="size-desc">Maior tamanho</option>
-      <option value="size-asc">Menor tamanho</option>
-    </select>
-    <button class="btn ghost" id="btnAlbum">＋ Álbum</button>
-    <button class="btn ghost" id="btnTrash">🗑 Lixeira</button>
-    <span class="count" id="count"></span>
-  </div>
-  <p class="hint" id="sourceHint">Carregando todas as fotos e vídeos do aparelho automaticamente…</p>
-  <div class="perm-banner" id="permBanner" hidden>
-    <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
-    <span class="perm-actions"><button class="btn primary" id="btnAllowAll">Permitir todas as fotos</button> <button class="btn" id="btnOpenSettings">Abrir configurações</button></span>
-  </div>
-  <div class="albums" id="albums"></div>
-  <section id="grid" aria-label="Grade de mídias"></section>
-  <footer class="app-footer" id="appVersion"></footer>
+  <!-- Aba Fotos: grade atual, com a busca em pílula e as Memórias no topo. -->
+  <section class="tab active" id="tab-fotos" aria-label="Fotos">
+    <div class="toolbar">
+      <select id="filter" aria-label="Filtrar mídia">
+        <option value="all">Todos</option>
+        <option value="image">Fotos</option>
+        <option value="video">Vídeos</option>
+        <option value="fav">Favoritos</option>
+        <option value="hidden">Ocultos</option>
+      </select>
+      <select id="sort" aria-label="Ordenar">
+        <option value="date-desc">Mais recentes</option>
+        <option value="date-asc">Mais antigas</option>
+        <option value="name-asc">Nome (A–Z)</option>
+        <option value="name-desc">Nome (Z–A)</option>
+        <option value="size-desc">Maior tamanho</option>
+        <option value="size-asc">Menor tamanho</option>
+      </select>
+      <span class="count" id="count"></span>
+    </div>
+    <p class="hint" id="sourceHint">Carregando todas as fotos e vídeos do aparelho automaticamente…</p>
+    <div class="perm-banner" id="permBanner" hidden>
+      <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
+      <span class="perm-actions"><button class="btn primary" id="btnAllowAll">Permitir todas as fotos</button> <button class="btn" id="btnOpenSettings">Abrir configurações</button></span>
+    </div>
+    <section class="memories" id="memories" aria-label="Memórias" hidden>
+      <h2>Memórias</h2>
+      <div class="mem-row" id="memRow"></div>
+    </section>
+    <div class="albums" id="albums"></div>
+    <section id="grid" aria-label="Grade de mídias"></section>
+    <footer class="app-footer" id="appVersion"></footer>
+  </section>
+
+  <!-- Aba Coleções: cartões de álbum (pastas do sistema + álbuns do usuário). -->
+  <section class="tab" id="tab-colecoes" aria-label="Coleções">
+    <h2 class="tab-title">Coleções</h2>
+    <div class="collections" id="collectionsGrid"></div>
+  </section>
+
+  <!-- Aba Pesquisa: campo grande + atalhos rápidos. -->
+  <section class="tab" id="tab-pesquisa" aria-label="Pesquisa">
+    <h2 class="tab-title">Pesquisar</h2>
+    <label class="search-big">🔍 <input id="search" type="search" placeholder="Buscar por nome, data ou álbum…" aria-label="Buscar na galeria" /></label>
+    <p class="search-count" id="searchCount">Busque por nome, data ou álbum — ou use um atalho abaixo.</p>
+    <div class="search-chips" id="searchChips">
+      <button class="search-chip" data-filter="image">📷 Fotos</button>
+      <button class="search-chip" data-filter="video">🎬 Vídeos</button>
+      <button class="search-chip" data-filter="fav">⭐ Favoritos</button>
+      <button class="search-chip" data-query="screenshot">🖼️ Capturas de tela</button>
+      <button class="search-chip" data-query="whatsapp">💬 WhatsApp</button>
+    </div>
+  </section>
+
+  <!-- Aba Biblioteca: Lixeira, Ocultos, Favoritos e Sobre. -->
+  <section class="tab" id="tab-biblioteca" aria-label="Biblioteca">
+    <h2 class="tab-title">Biblioteca</h2>
+    <div class="lib-list" id="libraryList"></div>
+  </section>
 </main>
+
+<!-- Navegação inferior fixa, estilo Google Fotos: Fotos, Coleções, Pesquisa, Biblioteca. -->
+<nav id="bottomNav" aria-label="Navegação principal">
+  <button class="nav-item active" data-tab="fotos" aria-label="Fotos"><span class="ni-ico">🖼️</span><span>Fotos</span></button>
+  <button class="nav-item" data-tab="colecoes" aria-label="Coleções"><span class="ni-ico">📁</span><span>Coleções</span></button>
+  <button class="nav-item" data-tab="pesquisa" aria-label="Pesquisa"><span class="ni-ico">🔍</span><span>Pesquisa</span></button>
+  <button class="nav-item" data-tab="biblioteca" aria-label="Biblioteca"><span class="ni-ico">📚</span><span>Biblioteca</span></button>
+</nav>
 
 <input type="file" id="fileInput" accept="image/*,video/*" multiple hidden />
 

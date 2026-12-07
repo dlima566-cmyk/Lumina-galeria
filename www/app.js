@@ -1,4 +1,6 @@
-/* Lumina Galeria 2.1.6 — app offline, sem CDN.
+/* Lumina Galeria 2.2.0 — app offline, sem CDN. Layout estilo Google Fotos
+   (tema escuro): busca em pílula no topo, Memórias, navegação inferior
+   (Fotos / Coleções / Pesquisa / Biblioteca).
    Fontes de mídia, nesta ordem:
    1) Plugin nativo LuminaMedia (MediaStore do Android) quando presente;
    2) Arquivos importados pelo seletor do sistema, persistidos em IndexedDB;
@@ -6,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.1.9';
+const APP_VERSION = '2.2.0';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -42,6 +44,11 @@ let hidden = new Set(JSON.parse(localStorage.getItem('lumina:hidden') || '[]'));
 function saveHidden(){ localStorage.setItem('lumina:hidden', JSON.stringify([...hidden])); }
 let filter = 'all', albumFilter = 'all', query = '', sortKey = 'date-desc';
 let selecting = false, selected = new Set();
+/* Aba atual da navegação inferior: 'fotos' | 'colecoes' | 'pesquisa' | 'biblioteca'. */
+let currentTab = 'fotos';
+/* Chave da última montagem das Memórias: só reconstrói quando muda a
+   quantidade de itens (evita perder a rolagem da fileira a cada render). */
+let memoriesKey = '';
 let viewerIndex = -1, zoom = 1, panX = 0, panY = 0, rot = 0, lastTap = 0, slideTimer = null;
 // Estado do acesso automático à galeria do sistema:
 let permState = 'unknown';   // 'granted' | 'limited' | 'denied' | 'unknown'
@@ -63,6 +70,143 @@ function shareErrMsg(e){
 function updateFooter(){
   const f = $('#appVersion'); if(!f) return;
   f.textContent = 'Lumina Galeria v' + APP_VERSION + (lastShareError ? ' • Compartilhar: ' + lastShareError : '');
+}
+/* Texto da pílula de busca do topo: a busca atual, ou o placeholder. */
+function updateSearchPill(){
+  const p = $('#searchPill'); if(!p) return;
+  p.textContent = query ? '🔍 ' + query : '🔍 Pesquisar no Lumina';
+}
+/* Contagem de resultados ao vivo na aba Pesquisa. */
+function updateSearchCount(){
+  const el = $('#searchCount'); if(!el) return;
+  if(query){
+    const n = visibleItems().length;
+    el.textContent = n + ' resultado(s) para "' + query + '". Toque em Fotos para ver a grade.';
+  } else {
+    el.textContent = 'Busque por nome, data ou álbum — ou use um atalho abaixo.';
+  }
+}
+/* ---------- Navegação inferior (estilo Google Fotos) ---------- */
+function switchTab(name, opts){
+  opts = opts || {};
+  currentTab = name;
+  $$('.tab').forEach(t=>t.classList.toggle('active', t.id === 'tab-' + name));
+  $$('.nav-item').forEach(b=>b.classList.toggle('active', b.dataset.tab === name));
+  if(name === 'colecoes') renderCollections();
+  if(name === 'biblioteca') renderLibrary();
+  if(name === 'pesquisa' && opts.focus){ const s = $('#search'); if(s) setTimeout(()=>s.focus(), 50); }
+  if(name === 'fotos') render();
+  window.scrollTo(0, 0);
+}
+/* Atalho da aba Pesquisa: aplica o filtro/busca e mostra o resultado na grade. */
+function applySearchChip(el){
+  const f = el.dataset.filter, q = el.dataset.query || '';
+  if(f){ filter = f; const fs = $('#filter'); if(fs) fs.value = f; }
+  query = q; const s = $('#search'); if(s) s.value = q;
+  pageTarget = PAGE_SIZE; render(); switchTab('fotos');
+}
+/* ---------- Memórias (aba Fotos) ----------
+   Grupos de fotos antigas (mais de 30 dias), por mês/ano: "Há 1 ano",
+   "Há 2 anos" ou "Novembro de 2024". Tocar num cartão abre o visualizador
+   na foto de capa. Sem fotos antigas suficientes, a seção fica escondida. */
+function memoriesGroups(){
+  const now = new Date(), cutoff = Date.now() - 30 * 86400000;
+  const groups = new Map();
+  for(const it of items){
+    if(!it.date || it.date >= cutoff) continue;
+    const d = new Date(it.date), key = d.getFullYear() + '-' + d.getMonth();
+    if(!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  return [...groups.entries()].map(([key, list])=>{
+    list.sort((a, b)=>b.date - a.date);
+    const d = new Date(list[0].date);
+    const years = now.getFullYear() - d.getFullYear();
+    let label;
+    if(years === 1 && d.getMonth() === now.getMonth()) label = 'Há 1 ano';
+    else if(years > 1 && d.getMonth() === now.getMonth()) label = 'Há ' + years + ' anos';
+    else { const s = d.toLocaleDateString('pt-BR', {month:'long', year:'numeric'}); label = s.charAt(0).toUpperCase() + s.slice(1); }
+    return {label, cover: list[0], count: list.length};
+  }).sort((a, b)=>b.cover.date - a.cover.date).slice(0, 8);
+}
+function renderMemories(){
+  const sec = $('#memories'); if(!sec) return;
+  const key = String(items.length);
+  if(key === memoriesKey) return;
+  memoriesKey = key;
+  const groups = memoriesGroups();
+  const row = $('#memRow');
+  if(!groups.length){ sec.hidden = true; if(row) row.innerHTML = ''; return; }
+  sec.hidden = false;
+  row.innerHTML = '';
+  for(const g of groups){
+    const b = document.createElement('button'); b.className = 'memory-card';
+    b.innerHTML = `<span class="mem-cover"></span><span class="mem-label">${esc(g.label)}</span>`;
+    b.onclick = ()=>{
+      filter = 'all'; albumFilter = 'all'; query = '';
+      const s = $('#search'); if(s) s.value = '';
+      const fs = $('#filter'); if(fs) fs.value = 'all';
+      pageTarget = PAGE_SIZE; render();
+      const idx = visibleItems().findIndex(x=>x.id === g.cover.id);
+      if(idx >= 0) openViewer(idx);
+    };
+    row.appendChild(b);
+    const cov = b.querySelector('.mem-cover');
+    thumbFor(g.cover).then(src=>{
+      if(!src) return;
+      const img = document.createElement('img'); img.src = src; img.alt = g.label; cov.appendChild(img);
+    });
+  }
+}
+/* ---------- Coleções (aba) ----------
+   Cartões de álbum: pastas do sistema (capa = foto mais recente, nome e
+   quantidade) + álbuns do usuário + cartão "Novo álbum". Tocar num álbum
+   filtra a grade da aba Fotos por ele e volta para a aba Fotos. */
+function renderCollections(){
+  const el = $('#collectionsGrid'); if(!el) return;
+  const sysAlbums = [...new Set(items.map(x=>x.album || 'Outros'))].sort();
+  let html = '';
+  for(const a of sysAlbums){
+    const list = items.filter(x=>(x.album || 'Outros') === a);
+    const cover = list.slice().sort((x, y)=>y.date - x.date)[0];
+    html += `<button class="collection-card" data-album="sys:${esc(a)}"><span class="cover" data-cover="${cover ? cover.id : ''}">${cover ? '' : '📁'}</span><span class="c-info"><strong>${esc(a)}</strong><small>${list.length} ${list.length === 1 ? 'item' : 'itens'}</small></span></button>`;
+  }
+  for(const al of albums){
+    const list = items.filter(x=>al.itemIds.includes(x.id));
+    const cover = list.slice().sort((x, y)=>y.date - x.date)[0];
+    html += `<button class="collection-card" data-album="${esc(al.id)}"><span class="cover" data-cover="${cover ? cover.id : ''}">${cover ? '' : '📁'}</span><span class="c-info"><strong>📁 ${esc(al.name)}</strong><small>${al.itemIds.length} ${al.itemIds.length === 1 ? 'item' : 'itens'}</small></span></button>`;
+  }
+  html += `<button class="collection-card new" id="btnNewAlbumCard"><span class="cover new-cover">＋</span><span class="c-info"><strong>Novo álbum</strong><small>Criar um álbum</small></span></button>`;
+  el.innerHTML = html;
+  el.querySelectorAll('.collection-card[data-album]').forEach(c=>c.onclick=()=>{ albumFilter = c.dataset.album; pageTarget = PAGE_SIZE; render(); switchTab('fotos'); });
+  const nb = $('#btnNewAlbumCard'); if(nb) nb.onclick = ()=>{ $('#albumModal').classList.add('open'); const n = $('#albumName'); if(n) n.focus(); };
+  // Capas: preenche com a miniatura do item mais recente de cada álbum.
+  el.querySelectorAll('.cover[data-cover]').forEach(cv=>{
+    const id = cv.dataset.cover; if(!id) return;
+    const it = items.find(x=>x.id === id); if(!it) return;
+    thumbFor(it).then(src=>{
+      if(!src) return;
+      const img = document.createElement('img'); img.src = src; img.alt = ''; cv.appendChild(img);
+    });
+  });
+}
+/* ---------- Biblioteca (aba) ----------
+   Lixeira (com a quantidade, abre o modal), Ocultos e Favoritos (aplicam o
+   filtro e vão para Fotos) e Sobre o Lumina, com a versão do app. */
+function renderLibrary(){
+  const el = $('#libraryList'); if(!el) return;
+  el.innerHTML = '';
+  const rows = [
+    {ico:'🗑', title:'Lixeira', sub: trash.length ? trash.length + ' item(ns) — excluídos de vez após 30 dias' : 'Vazia', act:()=>openTrash()},
+    {ico:'🙈', title:'Ocultos', sub: hidden.size ? hidden.size + ' item(ns) oculto(s)' : 'Nenhum item oculto', act:()=>{ filter = 'hidden'; const fs = $('#filter'); if(fs) fs.value = 'hidden'; pageTarget = PAGE_SIZE; render(); switchTab('fotos'); }},
+    {ico:'⭐', title:'Favoritos', sub: favs.size ? favs.size + ' favorito(s)' : 'Nenhum favorito', act:()=>{ filter = 'fav'; const fs = $('#filter'); if(fs) fs.value = 'fav'; pageTarget = PAGE_SIZE; render(); switchTab('fotos'); }},
+    {ico:'ℹ️', title:'Sobre o Lumina', sub:'Lumina Galeria v' + APP_VERSION, act:()=>toast('Lumina Galeria v' + APP_VERSION)},
+  ];
+  for(const r of rows){
+    const b = document.createElement('button'); b.className = 'lib-row';
+    b.innerHTML = `<span class="lib-ico">${r.ico}</span><span class="lib-info"><strong>${esc(r.title)}</strong><small>${esc(r.sub)}</small></span><span class="lib-arrow">›</span>`;
+    b.onclick = r.act; el.appendChild(b);
+  }
 }
 const thumbCache = new Map();
 const blobUrls = new Map();
@@ -339,6 +483,8 @@ function handleBackButton(){
   if(openModal){ openModal.classList.remove('open'); return; }
   // c. Modo de seleção ativo: cancela a seleção.
   if(selecting){ selecting = false; selected.clear(); render(); return; }
+  // c2. Aba diferente de Fotos: volta para a aba Fotos.
+  if(currentTab !== 'fotos'){ switchTab('fotos'); return; }
   // d. Busca com texto, filtro ou álbum: volta um nível por vez.
   if(query){
     query = ''; const s = $('#search'); if(s) s.value = '';
@@ -678,6 +824,11 @@ function render(){
     appendPage(list);
   }
   updateSelectBar();
+  updateSearchPill();
+  updateSearchCount();
+  renderMemories();
+  if(currentTab === 'colecoes') renderCollections();
+  else if(currentTab === 'biblioteca') renderLibrary();
 }
 /* Atualiza SÓ o tile afetado (seleção/favorito) — sem reconstruir a grade. */
 function updateTileState(id){
@@ -807,7 +958,7 @@ function toggleSlideshow(){
 function toggleHideCurrent(){
   const it=currentItem(); if(!it) return;
   if(hidden.has(it.id)){ hidden.delete(it.id); toast('Mostrando "'+it.name+'" na grade novamente.'); }
-  else { hidden.add(it.id); toast('"'+it.name+'" ocultado. Veja em Filtro → Ocultos.'); }
+  else { hidden.add(it.id); toast('"'+it.name+'" ocultado. Veja em Biblioteca → Ocultos.'); }
   saveHidden(); closeViewer(); render();
 }
 function currentItem(){ return visibleItems()[viewerIndex]; }
@@ -1058,16 +1209,20 @@ async function init(){
   const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
   const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; pageTarget=PAGE_SIZE; render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
-  const trashBtn=$('#btnTrash'); if(trashBtn) trashBtn.onclick=openTrash;
+  // Navegação inferior (Fotos / Coleções / Pesquisa / Biblioteca) e a
+  // pílula de busca do topo, que abre a aba Pesquisa com o campo focado.
+  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
+  const pill=$('#searchPill'); if(pill) pill.onclick=()=>switchTab('pesquisa',{focus:true});
+  $$('.search-chip').forEach(c=>c.addEventListener('click',()=>applySearchChip(c)));
   const closeTrash=$('#btnCloseTrash'); if(closeTrash) closeTrash.onclick=()=>{ const m=$('#trashModal'); if(m) m.classList.remove('open'); };
   const trashModal=$('#trashModal'); if(trashModal) trashModal.onclick=(e)=>{ if(e.target.id==='trashModal') e.target.classList.remove('open'); };
   const emptyBtn=$('#btnEmptyTrash'); if(emptyBtn) emptyBtn.onclick=()=>emptyTrash();
   $('#btnShareSel').onclick=()=>shareItems(items.filter(x=>selected.has(x.id)));
   $('#btnFavSel').onclick=()=>{ const ids=[...selected]; ids.forEach(id=>favs.has(id)?favs.delete(id):favs.add(id)); saveFavs(); selected.clear(); selecting=false; if(filter==='fav') render(); else ids.forEach(updateTileState); updateSelectBar(); toast('Favoritos atualizados.'); };
   $('#btnDelSel').onclick=()=>deleteItems(items.filter(x=>selected.has(x.id)));
-  $('#search').oninput=(e)=>{ query=e.target.value; pageTarget=PAGE_SIZE; render(); };
+  $('#search').oninput=(e)=>{ query=e.target.value; pageTarget=PAGE_SIZE; render(); updateSearchCount(); };
+  $('#search').addEventListener('keydown',(e)=>{ if(e.key==='Enter'){ e.preventDefault(); switchTab('fotos'); } });
   $('#sort').onchange=(e)=>{ sortKey=e.target.value; pageTarget=PAGE_SIZE; render(); };
-  $('#btnAlbum').onclick=()=>{ $('#albumModal').classList.add('open'); $('#albumName').focus(); };
   $('#btnCancelAlbum').onclick=()=>$('#albumModal').classList.remove('open');
   $('#btnSaveAlbum').onclick=()=>{ const name=$('#albumName').value.trim(); if(!name){ toast('Digite um nome para o álbum.'); return; } albums.push({id:'al:'+Date.now(), name, itemIds:[...selected]}); saveAlbums(); $('#albumName').value=''; $('#albumModal').classList.remove('open'); selected.clear(); selecting=false; render(); toast('Álbum "'+name+'" criado.'); };
   $('#btnCloseDetails').onclick=()=>$('#detailsModal').classList.remove('open');

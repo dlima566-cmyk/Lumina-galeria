@@ -3,7 +3,28 @@
 Galeria de fotos e vídeos para Android — app **Lumina Galeria** (`com.lumina.galeria`).
 
 App web offline (sem CDN) em `www/`, empacotado com Capacitor 6 para Android.
-Tema escuro `#090B10`, em português.
+Tema escuro `#131314` (paleta do Google Fotos dark), em português.
+
+## Layout (estilo Google Fotos, tema escuro)
+
+- **Topo:** barra de busca em pílula ("Pesquisar no Lumina") — tocar abre a
+  aba Pesquisa com o campo focado.
+- **Memórias:** fileira horizontal de cartões com foto + rótulo ("Há 1 ano",
+  mês/ano) a partir das fotos antigas do aparelho; tocar abre o visualizador
+  naquela foto. Sem fotos antigas, a seção fica escondida.
+- **Navegação inferior fixa:** Fotos, Coleções, Pesquisa e Biblioteca.
+- **Fotos:** grade agrupada por data (Hoje / Ontem / mês), com filtro e
+  ordenação numa linha compacta.
+- **Coleções:** cartões de álbum (pastas do sistema + álbuns do usuário, com
+  capa, nome e quantidade) e cartão "Novo álbum"; tocar num álbum filtra a
+  grade e volta para Fotos.
+- **Pesquisa:** campo grande + atalhos (Fotos, Vídeos, Favoritos, Capturas de
+  tela, WhatsApp); o atalho aplica o filtro/busca e vai para Fotos.
+- **Biblioteca:** Lixeira (com quantidade), Ocultos, Favoritos e Sobre o
+  Lumina (com a versão do app).
+- **Botão VOLTAR:** de outra aba, volta para Fotos; em Fotos vale a cadeia
+  atual (visualizador → modal → seleção → busca/filtro/álbum → duplo toque
+  para sair).
 
 ## O que o app faz
 
@@ -32,16 +53,15 @@ Tema escuro `#090B10`, em português.
   As ações do visualizador (anterior/próxima, girar, ocultar, slides,
   favorito, compartilhar, detalhes, excluir) ficam no menu ⋮ no topo do
   visualizador, em vez de uma barra embaixo do vídeo/foto.
-- Seleção múltipla (toque longo numa foto para começar), compartilhar, detalhes
+- Seleção múltipla (segurar numa foto para começar), compartilhar, detalhes
   (data, tamanho, resolução/duração). Excluir move para a **Lixeira**: os itens
   ficam 30 dias, podendo ser restaurados, e só depois são apagados de vez
-  (botão 🗑 Lixeira na barra, ao lado de ＋ Álbum). Fotos e vídeos podem ser
-  ocultados da grade (filtro Ocultos, sem apagar o arquivo). Favoritos, álbuns,
+  (aba Biblioteca → Lixeira). Fotos e vídeos podem ser
+  ocultados da grade (Biblioteca → Ocultos, sem apagar o arquivo). Favoritos, álbuns,
   ocultos e Lixeira persistidos localmente.
-- Topo limpo: só o nome, a busca e uma barra compacta com filtro, ordenação,
-  álbum, Lixeira e contagem.
 - **Botão VOLTAR do Android:** volta para a tela anterior em vez de fechar
-  o app — fecha o visualizador, depois o modal aberto, depois cancela a
+  o app — de outra aba volta para Fotos; em Fotos fecha o visualizador, depois
+  o modal aberto, depois cancela a
   seleção, depois limpa busca/filtro/álbum (um nível por vez). Na grade
   principal, é preciso apertar VOLTAR duas vezes em até 2 segundos para
   sair; um toque só mostra o aviso. (Plugin `@capacitor/app`.)
