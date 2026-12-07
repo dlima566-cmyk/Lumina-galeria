@@ -3,14 +3,18 @@ package com.lumina.galeria;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentUris;
-import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
+
+import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -33,18 +37,66 @@ import java.io.OutputStream;
  * - getThumbnail: miniatura JPEG em base64 (loadThumbnail, API 29+; sem miniatura em APIs antigas).
  * - getFile: copia o arquivo para o cache do app e devolve o caminho (para o WebView abrir).
  * - deleteMedia: exclui via MediaStore (no Android 10+ pode exigir confirmação do usuário).
- * Permissões pedidas em runtime: READ_MEDIA_IMAGES / READ_MEDIA_VIDEO (API 33+)
- * ou READ_EXTERNAL_STORAGE (API <= 32).
+ * - checkPermissions: devolve o estado REAL das permissões (granted / limited / denied).
+ * - openSettings: abre as configurações do app para o usuário liberar o acesso total.
+ *
+ * Permissões em runtime: READ_MEDIA_IMAGES / READ_MEDIA_VIDEO (API 33+)
+ * ou READ_EXTERNAL_STORAGE (API <= 32). No Android 14 (API 34+) o sistema pode
+ * conceder acesso PARCIAL: nesse caso READ_MEDIA_VISUAL_USER_SELECTED fica
+ * concedida e o MediaStore só devolve as mídias selecionadas — o app detecta
+ * isso como "limited" e pede o acesso total.
  */
 @CapacitorPlugin(
     name = "LuminaMedia",
     permissions = {
         @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES }),
         @Permission(alias = "mediaVideo", strings = { Manifest.permission.READ_MEDIA_VIDEO }),
+        @Permission(alias = "mediaVisualUserSelected", strings = { Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED }),
         @Permission(alias = "storage", strings = { Manifest.permission.READ_EXTERNAL_STORAGE })
     }
 )
 public class LuminaMediaPlugin extends Plugin {
+
+    private boolean hasPermission(String permission) {
+        return ContextCompat.checkSelfPermission(getContext(), permission)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Estado real das permissões de mídia neste momento. */
+    private JSObject permissionState() {
+        boolean images = false;
+        boolean video = false;
+        boolean storage = false;
+        boolean userSelected = false;
+        if (Build.VERSION.SDK_INT >= 33) {
+            images = hasPermission(Manifest.permission.READ_MEDIA_IMAGES);
+            video = hasPermission(Manifest.permission.READ_MEDIA_VIDEO);
+        } else {
+            storage = hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            userSelected = hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        }
+        boolean fullGranted = (Build.VERSION.SDK_INT >= 33) ? (images && video) : storage;
+        // Android 14+: acesso parcial = usuário escolheu só algumas fotos/vídeos.
+        boolean limited = !fullGranted && userSelected;
+        String state = fullGranted ? "granted" : (limited ? "limited" : "denied");
+        JSObject ret = new JSObject();
+        ret.put("state", state);
+        ret.put("granted", fullGranted);
+        ret.put("limited", limited);
+        ret.put("denied", !fullGranted && !limited);
+        ret.put("images", images);
+        ret.put("video", video);
+        ret.put("storage", storage);
+        ret.put("userSelected", userSelected);
+        return ret;
+    }
+
+    @PluginMethod
+    public void checkPermissions(PluginCall call) {
+        call.resolve(permissionState());
+    }
 
     @PluginMethod
     public void requestPermissions(PluginCall call) {
@@ -57,9 +109,24 @@ public class LuminaMediaPlugin extends Plugin {
 
     @PermissionCallback
     private void permCallback(PluginCall call) {
-        JSObject ret = new JSObject();
-        ret.put("granted", true);
-        call.resolve(ret);
+        // Devolve o estado REAL após o diálogo do sistema — nunca "granted" fixo.
+        // O diálogo do Android 13/14 pode resultar em acesso total, limitado ou negado.
+        call.resolve(permissionState());
+    }
+
+    @PluginMethod
+    public void openSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Não foi possível abrir as configurações: " + e.getMessage());
+        }
     }
 
     @PluginMethod
