@@ -1,6 +1,7 @@
 package com.lumina.galeria;
 
 import android.Manifest;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Intent;
@@ -14,6 +15,9 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
+import android.webkit.MimeTypeMap;
+
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -26,6 +30,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -42,6 +47,10 @@ import java.util.Set;
  * - getThumbnail: miniatura JPEG em base64 (loadThumbnail, API 29+; sem miniatura em APIs antigas).
  *   Padrão 240px / qualidade 65 para a grade ser rápida; o visualizador usa o arquivo original.
  * - getFile: copia o arquivo para o cache do app e devolve o caminho (para o WebView abrir).
+ * - shareMedia: compartilha via seletor do sistema (ACTION_SEND / ACTION_SEND_MULTIPLE
+ *   com FileProvider): URIs do MediaStore são copiadas para o cache e itens
+ *   importados chegam em base64 — sem depender da Web Share API, que não
+ *   existe no WebView do Android com arquivos.
  * - deleteMedia: exclui via MediaStore (no Android 10+ pode exigir confirmação do usuário).
  * - getMediaPermissionState: devolve o estado REAL das permissões (granted / limited / denied).
  * - openSettings: abre as configurações do app para o usuário liberar o acesso total.
@@ -437,6 +446,177 @@ public class LuminaMediaPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Não foi possível copiar o arquivo: " + e.getMessage());
         }
+    }
+
+    /**
+     * Compartilhar via seletor do sistema (ACTION_SEND / ACTION_SEND_MULTIPLE).
+     * Recebe {items: [{uri, name, mime} | {base64, name, mime}]}: URIs do
+     * MediaStore são copiadas do ContentResolver para o cache do app e itens
+     * importados chegam em base64 e são escritos no cache. Os arquivos são
+     * expostos via FileProvider (authority ${applicationId}.fileprovider, já
+     * declarada no AndroidManifest com cache-path) com
+     * FLAG_GRANT_READ_URI_PERMISSION, e o seletor do Android é aberto com
+     * Intent.createChooser — sem depender da Web Share API, que não existe
+     * no WebView com arquivos.
+     */
+    @PluginMethod
+    public void shareMedia(PluginCall call) {
+        JSArray items = call.getArray("items");
+        if (items == null || items.length() == 0) {
+            call.reject("Nenhum item para compartilhar");
+            return;
+        }
+        try {
+            File shareDir = new File(getContext().getCacheDir(), "share");
+            if (!shareDir.exists() && !shareDir.mkdirs()) {
+                call.reject("Não foi possível preparar o compartilhamento");
+                return;
+            }
+            ArrayList<Uri> contentUris = new ArrayList<>();
+            ArrayList<String> mimeTypes = new ArrayList<>();
+            for (int i = 0; i < items.length(); i++) {
+                JSObject item = items.getJSONObject(i);
+                if (item == null) continue;
+                String name = item.getString("name");
+                if (name == null || name.isEmpty()) name = "lumina-" + System.currentTimeMillis() + "-" + i;
+                String mime = item.getString("mime");
+                String uriStr = item.getString("uri");
+                String base64 = item.getString("base64");
+                File outFile;
+                if (uriStr != null && !uriStr.isEmpty()) {
+                    Uri uri = Uri.parse(uriStr);
+                    if (mime == null || mime.isEmpty()) {
+                        try { mime = getContext().getContentResolver().getType(uri); } catch (Exception ignored) {}
+                    }
+                    outFile = uniqueShareFile(shareDir, name, mime);
+                    copyUriToFile(uri, outFile);
+                } else if (base64 != null && !base64.isEmpty()) {
+                    outFile = uniqueShareFile(shareDir, name, mime);
+                    byte[] data = Base64.decode(base64, Base64.DEFAULT);
+                    try (OutputStream out = new FileOutputStream(outFile)) {
+                        out.write(data);
+                    }
+                } else {
+                    continue;
+                }
+                if (mime == null || mime.isEmpty()) mime = mimeFromName(outFile.getName());
+                mimeTypes.add(mime == null ? "" : mime);
+                contentUris.add(FileProvider.getUriForFile(
+                        getContext(), getContext().getPackageName() + ".fileprovider", outFile));
+            }
+            if (contentUris.isEmpty()) {
+                call.reject("Não foi possível preparar os arquivos para compartilhar");
+                return;
+            }
+            Intent intent = new Intent(contentUris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+            intent.setType(commonMimeType(mimeTypes));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (contentUris.size() == 1) {
+                intent.putExtra(Intent.EXTRA_STREAM, contentUris.get(0));
+                intent.setClipData(ClipData.newUri(getContext().getContentResolver(), "Mídia", contentUris.get(0)));
+            } else {
+                intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris);
+                ClipData clip = ClipData.newUri(getContext().getContentResolver(), "Mídia", contentUris.get(0));
+                for (int i = 1; i < contentUris.size(); i++) clip.addItem(new ClipData.Item(contentUris.get(i)));
+                intent.setClipData(clip);
+            }
+            Intent chooser = Intent.createChooser(intent, "Compartilhar com");
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        getActivity().startActivity(chooser);
+                        JSObject ret = new JSObject();
+                        ret.put("shared", true);
+                        ret.put("count", contentUris.size());
+                        call.resolve(ret);
+                    } catch (Exception e) {
+                        call.reject("Não foi possível abrir o compartilhamento: " + e.getMessage());
+                    }
+                });
+            } else {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+                JSObject ret = new JSObject();
+                ret.put("shared", true);
+                ret.put("count", contentUris.size());
+                call.resolve(ret);
+            }
+        } catch (Exception e) {
+            call.reject("Não foi possível preparar o compartilhamento: " + e.getMessage());
+        }
+    }
+
+    /** Nome de arquivo seguro dentro do cache: sem barras nem caracteres estranhos. */
+    private String sanitizeShareName(String name) {
+        String safe = name.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (safe.length() > 100) safe = safe.substring(0, 100);
+        if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "lumina-arquivo";
+        return safe;
+    }
+
+    /** Extensão a partir do MIME (ou do próprio nome, se já tiver uma curta). */
+    private String extensionFor(String mime, String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && dot > name.length() - 6 && name.length() - dot <= 5) {
+            return name.substring(dot); // já tem extensão: mantém
+        }
+        if (mime != null && !mime.isEmpty()) {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+            if (ext != null && !ext.isEmpty()) return "." + ext;
+        }
+        return "";
+    }
+
+    /** Arquivo de destino no cache/share, com nome único (não sobrescreve). */
+    private File uniqueShareFile(File dir, String name, String mime) {
+        String safe = sanitizeShareName(name);
+        String ext = extensionFor(mime, safe);
+        String base = safe;
+        int dot = safe.lastIndexOf('.');
+        if (dot > 0) base = safe.substring(0, dot);
+        File f = new File(dir, base + ext);
+        int n = 1;
+        while (f.exists()) {
+            f = new File(dir, base + "-" + (n++) + ext);
+        }
+        return f;
+    }
+
+    /** Copia uma URI de conteúdo (MediaStore) ou de arquivo para o cache. */
+    private void copyUriToFile(Uri uri, File outFile) throws Exception {
+        InputStream in;
+        if ("file".equals(uri.getScheme())) {
+            in = new FileInputStream(new File(uri.getPath()));
+        } else {
+            in = getContext().getContentResolver().openInputStream(uri);
+        }
+        if (in == null) throw new Exception("não foi possível abrir " + uri);
+        try (OutputStream out = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private String mimeFromName(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return "";
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase());
+        return mime == null ? "" : mime;
+    }
+
+    /** MIME do Intent: image/* se tudo for imagem, video/* se tudo for vídeo, ou genérico se misturar. */
+    private String commonMimeType(List<String> mimeTypes) {
+        boolean allImage = true, allVideo = true;
+        for (String m : mimeTypes) {
+            if (m == null || !m.startsWith("image/")) allImage = false;
+            if (m == null || !m.startsWith("video/")) allVideo = false;
+        }
+        if (allImage) return "image/*";
+        if (allVideo) return "video/*";
+        return "*/*";
     }
 
     @PluginMethod
