@@ -36,7 +36,10 @@ import java.util.Set;
 /**
  * LuminaMedia — acesso real à galeria do Android via MediaStore.
  * - listMedia: lista fotos e vídeos com metadados (nome, data, tamanho, álbum, duração).
+ *   Aceita limit/offset para o scan progressivo (primeiro os mais recentes,
+ *   o resto em lotes em segundo plano) e devolve hasMore.
  * - getThumbnail: miniatura JPEG em base64 (loadThumbnail, API 29+; sem miniatura em APIs antigas).
+ *   Padrão 240px / qualidade 65 para a grade ser rápida; o visualizador usa o arquivo original.
  * - getFile: copia o arquivo para o cache do app e devolve o caminho (para o WebView abrir).
  * - deleteMedia: exclui via MediaStore (no Android 10+ pode exigir confirmação do usuário).
  * - getMediaPermissionState: devolve o estado REAL das permissões (granted / limited / denied).
@@ -148,24 +151,32 @@ public class LuminaMediaPlugin extends Plugin {
     public void listMedia(PluginCall call) {
         int limit = call.getInt("limit", 2000);
         if (limit <= 0) limit = 2000;
+        // Paginação (scan progressivo): offset pula as primeiras N mídias de
+        // cada coleção, para o app mostrar os mais recentes primeiro e buscar
+        // o resto em lotes em segundo plano, sem re-ler tudo a cada lote.
+        int offset = call.getInt("offset", 0);
+        if (offset < 0) offset = 0;
         JSArray out = new JSArray();
         List<String> errors = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         ContentResolver cr = getContext().getContentResolver();
         // Fotos e vídeos nas coleções próprias do MediaStore.
-        int imagesCount = queryCollection(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", limit, out, seen, errors);
-        int videosCount = queryCollection(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", limit, out, seen, errors);
+        int imagesCount = queryCollection(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", limit, offset, out, seen, errors);
+        int videosCount = queryCollection(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", limit, offset, out, seen, errors);
         int filesCount = 0;
         boolean fallbackUsed = false;
-        if (out.length() == 0) {
+        if (offset == 0 && out.length() == 0) {
             // Fallback: alguns aparelhos devolvem cursor vazio nas coleções
             // Images/Video mas respondem via MediaStore.Files.
             fallbackUsed = true;
-            filesCount = queryFilesFallback(cr, limit * 2, out, seen, errors);
+            filesCount = queryFilesFallback(cr, limit * 2, 0, out, seen, errors);
         }
+        // Alguma coleção bateu no limite da janela: pode haver mais lotes.
+        boolean hasMore = imagesCount >= limit || videosCount >= limit || filesCount >= limit;
         JSObject ret = new JSObject();
         ret.put("items", out);
         ret.put("total", out.length());
+        ret.put("hasMore", hasMore);
         ret.put("imagesCount", imagesCount);
         ret.put("videosCount", videosCount);
         ret.put("filesCount", filesCount);
@@ -179,7 +190,7 @@ public class LuminaMediaPlugin extends Plugin {
     /** Consulta uma coleção do MediaStore. Devolve quantos itens adicionou.
      *  O sort NÃO leva LIMIT (rejeitado em alguns aparelhos) — o limite é
      *  aplicado no loop. Erros são registrados em {@code errors}, nunca engolidos. */
-    private int queryCollection(ContentResolver cr, Uri collection, String type, int limit, JSArray out, Set<String> seen, List<String> errors) {
+    private int queryCollection(ContentResolver cr, Uri collection, String type, int limit, int offset, JSArray out, Set<String> seen, List<String> errors) {
         String[] projection;
         if ("image".equals(type)) {
             projection = new String[]{
@@ -209,6 +220,7 @@ public class LuminaMediaPlugin extends Plugin {
         }
         String sort = MediaStore.MediaColumns.DATE_ADDED + " DESC";
         int added = 0;
+        int skipped = 0;
         try (Cursor c = cr.query(collection, projection, null, null, sort)) {
             if (c == null) {
                 errors.add(type + ": cursor nulo");
@@ -229,6 +241,8 @@ public class LuminaMediaPlugin extends Plugin {
                 String key = type + ":" + id;
                 if (seen.contains(key)) continue;
                 seen.add(key);
+                // Paginação: pula as primeiras `offset` mídias desta coleção.
+                if (skipped < offset) { skipped++; continue; }
                 Uri uri = ContentUris.withAppendedId(collection, id);
                 JSObject o = new JSObject();
                 o.put("id", String.valueOf(id));
@@ -255,7 +269,7 @@ public class LuminaMediaPlugin extends Plugin {
     }
 
     /** Fallback via MediaStore.Files quando Images/Video voltam vazios. */
-    private int queryFilesFallback(ContentResolver cr, int limit, JSArray out, Set<String> seen, List<String> errors) {
+    private int queryFilesFallback(ContentResolver cr, int limit, int offset, JSArray out, Set<String> seen, List<String> errors) {
         String[] projection = new String[]{
             MediaStore.Files.FileColumns._ID,
             MediaStore.Files.FileColumns.DISPLAY_NAME,
@@ -277,6 +291,7 @@ public class LuminaMediaPlugin extends Plugin {
         };
         String sort = MediaStore.Files.FileColumns.DATE_ADDED + " DESC";
         int added = 0;
+        int skipped = 0;
         try (Cursor c = cr.query(MediaStore.Files.getContentUri("external"), projection, selection, selectionArgs, sort)) {
             if (c == null) {
                 errors.add("files: cursor nulo");
@@ -304,6 +319,7 @@ public class LuminaMediaPlugin extends Plugin {
                 String key = type + ":" + id;
                 if (seen.contains(key)) continue;
                 seen.add(key);
+                if (skipped < offset) { skipped++; continue; }
                 Uri collection = "video".equals(type)
                         ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                         : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
@@ -335,14 +351,20 @@ public class LuminaMediaPlugin extends Plugin {
     @PluginMethod
     public void getThumbnail(PluginCall call) {
         String uriStr = call.getString("uri");
-        int width = call.getInt("width", 360);
+        // Miniatura da grade: 240px e JPEG 65 por padrão (antes 360px/72).
+        // Menor e mais leve = grade abre mais rápido; o visualizador usa o
+        // arquivo original (getFile), não a miniatura.
+        int width = call.getInt("width", 240);
+        if (width <= 0) width = 240;
+        int quality = call.getInt("quality", 65);
+        if (quality <= 0 || quality > 100) quality = 65;
         if (uriStr == null) { call.reject("uri ausente"); return; }
         try {
             Uri uri = Uri.parse(uriStr);
             if (Build.VERSION.SDK_INT >= 29) {
                 Bitmap bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(width, width), null);
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos);
                 JSObject ret = new JSObject();
                 ret.put("base64", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
                 call.resolve(ret);
