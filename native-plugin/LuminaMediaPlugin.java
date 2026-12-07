@@ -28,6 +28,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * LuminaMedia — acesso real à galeria do Android via MediaStore.
@@ -35,14 +39,23 @@ import java.io.OutputStream;
  * - getThumbnail: miniatura JPEG em base64 (loadThumbnail, API 29+; sem miniatura em APIs antigas).
  * - getFile: copia o arquivo para o cache do app e devolve o caminho (para o WebView abrir).
  * - deleteMedia: exclui via MediaStore (no Android 10+ pode exigir confirmação do usuário).
- * - checkPermissions: devolve o estado REAL das permissões (granted / limited / denied).
+ * - getMediaPermissionState: devolve o estado REAL das permissões (granted / limited / denied).
  * - openSettings: abre as configurações do app para o usuário liberar o acesso total.
+ *
+ * Nomes dos métodos próprios são distintos dos da classe base do Capacitor
+ * (Plugin já define checkPermissions/requestPermissions/hasPermission): usar
+ * os mesmos nomes aqui faria o bridge do Capacitor chamar a implementação
+ * da base — que devolve outro formato — em vez da nossa.
  *
  * Permissões em runtime: READ_MEDIA_IMAGES / READ_MEDIA_VIDEO (API 33+)
  * ou READ_EXTERNAL_STORAGE (API <= 32). No Android 14 (API 34+) o sistema pode
  * conceder acesso PARCIAL: nesse caso READ_MEDIA_VISUAL_USER_SELECTED fica
  * concedida e o MediaStore só devolve as mídias selecionadas — o app detecta
  * isso como "limited" e pede o acesso total.
+ *
+ * A consulta ao MediaStore NÃO usa LIMIT no sortOrder: alguns aparelhos /
+ * versões do Android rejeitam "… DESC LIMIT n" no ContentResolver.query e o
+ * cursor volta nulo/vazio. O limite é aplicado no loop Java.
  */
 @CapacitorPlugin(
     name = "LuminaMedia",
@@ -93,13 +106,15 @@ public class LuminaMediaPlugin extends Plugin {
         return ret;
     }
 
+    /** Nome distinto do método da base (Plugin.checkPermissions) — ver javadoc da classe. */
     @PluginMethod
-    public void checkPermissions(PluginCall call) {
+    public void getMediaPermissionState(PluginCall call) {
         call.resolve(permissionState());
     }
 
+    /** Nome distinto do método da base (Plugin.requestPermissions) — ver javadoc da classe. */
     @PluginMethod
-    public void requestPermissions(PluginCall call) {
+    public void requestMediaPermissions(PluginCall call) {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissionForAliases(new String[]{"mediaImages", "mediaVideo"}, call, "permCallback");
         } else {
@@ -132,18 +147,39 @@ public class LuminaMediaPlugin extends Plugin {
     @PluginMethod
     public void listMedia(PluginCall call) {
         int limit = call.getInt("limit", 2000);
+        if (limit <= 0) limit = 2000;
         JSArray out = new JSArray();
+        List<String> errors = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         ContentResolver cr = getContext().getContentResolver();
-        // Fotos
-        queryCollection(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", limit, out);
-        // Vídeos
-        queryCollection(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", limit, out);
+        // Fotos e vídeos nas coleções próprias do MediaStore.
+        int imagesCount = queryCollection(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", limit, out, seen, errors);
+        int videosCount = queryCollection(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", limit, out, seen, errors);
+        int filesCount = 0;
+        boolean fallbackUsed = false;
+        if (out.length() == 0) {
+            // Fallback: alguns aparelhos devolvem cursor vazio nas coleções
+            // Images/Video mas respondem via MediaStore.Files.
+            fallbackUsed = true;
+            filesCount = queryFilesFallback(cr, limit * 2, out, seen, errors);
+        }
         JSObject ret = new JSObject();
         ret.put("items", out);
+        ret.put("total", out.length());
+        ret.put("imagesCount", imagesCount);
+        ret.put("videosCount", videosCount);
+        ret.put("filesCount", filesCount);
+        ret.put("fallbackUsed", fallbackUsed);
+        JSArray errArr = new JSArray();
+        for (String e : errors) errArr.put(e);
+        ret.put("errors", errArr);
         call.resolve(ret);
     }
 
-    private void queryCollection(ContentResolver cr, Uri collection, String type, int limit, JSArray out) {
+    /** Consulta uma coleção do MediaStore. Devolve quantos itens adicionou.
+     *  O sort NÃO leva LIMIT (rejeitado em alguns aparelhos) — o limite é
+     *  aplicado no loop. Erros são registrados em {@code errors}, nunca engolidos. */
+    private int queryCollection(ContentResolver cr, Uri collection, String type, int limit, JSArray out, Set<String> seen, List<String> errors) {
         String[] projection;
         if ("image".equals(type)) {
             projection = new String[]{
@@ -171,9 +207,13 @@ public class LuminaMediaPlugin extends Plugin {
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME
             };
         }
-        String sort = MediaStore.MediaColumns.DATE_ADDED + " DESC LIMIT " + limit;
+        String sort = MediaStore.MediaColumns.DATE_ADDED + " DESC";
+        int added = 0;
         try (Cursor c = cr.query(collection, projection, null, null, sort)) {
-            if (c == null) return;
+            if (c == null) {
+                errors.add(type + ": cursor nulo");
+                return 0;
+            }
             int idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID);
             int nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME);
             int mimeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE);
@@ -184,8 +224,11 @@ public class LuminaMediaPlugin extends Plugin {
             int hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT);
             int bucketCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
             int durCol = "video".equals(type) ? c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION) : -1;
-            while (c.moveToNext()) {
+            while (c.moveToNext() && added < limit) {
                 long id = c.getLong(idCol);
+                String key = type + ":" + id;
+                if (seen.contains(key)) continue;
+                seen.add(key);
                 Uri uri = ContentUris.withAppendedId(collection, id);
                 JSObject o = new JSObject();
                 o.put("id", String.valueOf(id));
@@ -195,18 +238,98 @@ public class LuminaMediaPlugin extends Plugin {
                 o.put("type", type);
                 o.put("size", c.getLong(sizeCol));
                 long taken = c.getLong(takenCol);
-                long added = c.getLong(addedCol);
-                o.put("dateTaken", taken > 0 ? taken : added * 1000L);
-                o.put("dateAdded", added);
+                long addedTs = c.getLong(addedCol);
+                o.put("dateTaken", taken > 0 ? taken : addedTs * 1000L);
+                o.put("dateAdded", addedTs);
                 o.put("width", c.getInt(wCol));
                 o.put("height", c.getInt(hCol));
                 o.put("album", c.getString(bucketCol));
                 if (durCol >= 0) o.put("duration", c.getLong(durCol) / 1000.0);
                 out.put(o);
+                added++;
             }
         } catch (Exception e) {
-            // Continua sem esta coleção; o JS mostra o fallback de importação.
+            errors.add(type + ": " + String.valueOf(e));
         }
+        return added;
+    }
+
+    /** Fallback via MediaStore.Files quando Images/Video voltam vazios. */
+    private int queryFilesFallback(ContentResolver cr, int limit, JSArray out, Set<String> seen, List<String> errors) {
+        String[] projection = new String[]{
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_TAKEN,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.WIDTH,
+            MediaStore.Files.FileColumns.HEIGHT,
+            MediaStore.Files.FileColumns.DURATION,
+            MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MEDIA_TYPE
+        };
+        String selection = MediaStore.Files.FileColumns.MEDIA_TYPE + "=? OR "
+                + MediaStore.Files.FileColumns.MEDIA_TYPE + "=?";
+        String[] selectionArgs = new String[]{
+            String.valueOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE),
+            String.valueOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO)
+        };
+        String sort = MediaStore.Files.FileColumns.DATE_ADDED + " DESC";
+        int added = 0;
+        try (Cursor c = cr.query(MediaStore.Files.getContentUri("external"), projection, selection, selectionArgs, sort)) {
+            if (c == null) {
+                errors.add("files: cursor nulo");
+                return 0;
+            }
+            int idCol = c.getColumnIndex(MediaStore.Files.FileColumns._ID);
+            int nameCol = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME);
+            int mimeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE);
+            int sizeCol = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE);
+            int takenCol = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_TAKEN);
+            int addedCol = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_ADDED);
+            int wCol = c.getColumnIndex(MediaStore.Files.FileColumns.WIDTH);
+            int hCol = c.getColumnIndex(MediaStore.Files.FileColumns.HEIGHT);
+            int durCol = c.getColumnIndex(MediaStore.Files.FileColumns.DURATION);
+            int bucketCol = c.getColumnIndex(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME);
+            int mediaTypeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE);
+            if (idCol < 0 || mediaTypeCol < 0) {
+                errors.add("files: colunas _ID/MEDIA_TYPE ausentes");
+                return 0;
+            }
+            while (c.moveToNext() && added < limit) {
+                long id = c.getLong(idCol);
+                int mediaType = c.getInt(mediaTypeCol);
+                String type = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? "video" : "image";
+                String key = type + ":" + id;
+                if (seen.contains(key)) continue;
+                seen.add(key);
+                Uri collection = "video".equals(type)
+                        ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                Uri uri = ContentUris.withAppendedId(collection, id);
+                JSObject o = new JSObject();
+                o.put("id", String.valueOf(id));
+                o.put("uri", uri.toString());
+                o.put("name", nameCol >= 0 ? c.getString(nameCol) : null);
+                o.put("mimeType", mimeCol >= 0 ? c.getString(mimeCol) : "");
+                o.put("type", type);
+                o.put("size", sizeCol >= 0 ? c.getLong(sizeCol) : 0);
+                long taken = takenCol >= 0 ? c.getLong(takenCol) : 0;
+                long addedTs = addedCol >= 0 ? c.getLong(addedCol) : 0;
+                o.put("dateTaken", taken > 0 ? taken : addedTs * 1000L);
+                o.put("dateAdded", addedTs);
+                o.put("width", wCol >= 0 ? c.getInt(wCol) : 0);
+                o.put("height", hCol >= 0 ? c.getInt(hCol) : 0);
+                o.put("album", bucketCol >= 0 ? c.getString(bucketCol) : null);
+                if ("video".equals(type) && durCol >= 0) o.put("duration", c.getLong(durCol) / 1000.0);
+                out.put(o);
+                added++;
+            }
+        } catch (Exception e) {
+            errors.add("files: " + String.valueOf(e));
+        }
+        return added;
     }
 
     @PluginMethod
