@@ -1,4 +1,4 @@
-/* Lumina Galeria 2.1.3 — app offline, sem CDN.
+/* Lumina Galeria 2.1.4 — app offline, sem CDN.
    Fontes de mídia, nesta ordem:
    1) Plugin nativo LuminaMedia (MediaStore do Android) quando presente;
    2) Arquivos importados pelo seletor do sistema, persistidos em IndexedDB;
@@ -10,6 +10,20 @@ const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl 
 const isNative = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const LuminaMedia = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LuminaMedia) || null;
 const SharePlugin = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share) || null;
+/* Plugin App do Capacitor (@capacitor/app): botão voltar, resume e sair.
+   Sem ele, o VOLTAR do Android fecha o app direto. Com cache para não
+   registrar o plugin várias vezes. Retorna null quando indisponível
+   (ex.: navegador) — nada que dependa dele pode quebrar o app. */
+let _appPlugin = null, _appPluginTried = false;
+function getAppPlugin(){
+  if(_appPluginTried) return _appPlugin;
+  _appPluginTried = true;
+  try{
+    if(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App){ _appPlugin = window.Capacitor.Plugins.App; return _appPlugin; }
+    if(window.Capacitor && window.Capacitor.registerPlugin){ _appPlugin = window.Capacitor.registerPlugin('App'); return _appPlugin; }
+  }catch(e){}
+  return null;
+}
 
 let items = [];            // {id,name,type,mime,size,date,width,height,duration,album,source,uri,path,blobUrl}
 let favs = new Set(JSON.parse(localStorage.getItem('lumina:favs') || '[]'));
@@ -284,6 +298,59 @@ function onAppResume(){
   if(Date.now() - lastScanAt < 3000) return; // evita varreduras em rajada
   clearTimeout(resumeTimer);
   resumeTimer = setTimeout(()=>{ ensurePermissionsAndScan(); }, 300);
+}
+/* ---------- Botão VOLTAR do Android (2.1.4) ----------
+   Antes, um toque em VOLTAR fechava o app de surpresa. Agora ele volta
+   para a tela anterior, um nível por vez, nesta ordem:
+   menu ⋮ do visualizador -> visualizador -> modal aberto -> seleção ->
+   busca/filtro/álbum -> grade principal. Só na grade principal, sem nada
+   aberto, é preciso apertar VOLTAR duas vezes em até 2 segundos para sair
+   — um toque só mostra o aviso e não fecha nada. Só age no app nativo; no
+   navegador, o botão voltar do navegador continua funcionando normalmente. */
+let lastBackAt = 0;
+function handleBackButton(){
+  // Menu ⋮ do visualizador aberto: fecha só o menu, o visualizador fica.
+  if(isViewerMenuOpen()){ closeViewerMenu(); return; }
+  // a. Visualizador aberto: fecha (para o slideshow e pausa o vídeo).
+  const viewerEl = $('#viewer');
+  if(viewerEl && viewerEl.classList.contains('open')){ closeViewer(); return; }
+  // b. Algum modal aberto (detalhes, novo álbum, Lixeira): fecha o modal.
+  const openModal = ['#detailsModal', '#albumModal', '#trashModal']
+    .map(s=>$(s)).find(m=>m && m.classList.contains('open'));
+  if(openModal){ openModal.classList.remove('open'); return; }
+  // c. Modo de seleção ativo: cancela a seleção.
+  if(selecting){ selecting = false; selected.clear(); render(); return; }
+  // d. Busca com texto, filtro ou álbum: volta um nível por vez.
+  if(query){
+    query = ''; const s = $('#search'); if(s) s.value = '';
+    pageTarget = PAGE_SIZE; render(); return;
+  }
+  if(filter !== 'all'){
+    filter = 'all'; const fs = $('#filter'); if(fs) fs.value = 'all';
+    pageTarget = PAGE_SIZE; render(); return;
+  }
+  if(albumFilter !== 'all'){ albumFilter = 'all'; pageTarget = PAGE_SIZE; render(); return; }
+  // e. (coberto em d: Lixeira é modal, Ocultos é filtro, álbum é albumFilter)
+  // f. Grade principal, sem nada aberto: duplo VOLTAR em 2s para sair.
+  const now = Date.now();
+  if(now - lastBackAt < 2000){
+    lastBackAt = 0;
+    try{
+      const App = getAppPlugin();
+      if(App && App.exitApp){ App.exitApp(); return; }
+      if(App && App.minimizeApp){ App.minimizeApp(); return; }
+    }catch(e){}
+  } else {
+    lastBackAt = now;
+    toast('Pressione VOLTAR novamente para sair');
+  }
+}
+function setupBackButton(){
+  if(!isNative()) return; // no navegador, o voltar do navegador manda
+  try{
+    const App = getAppPlugin();
+    if(App && App.addListener) App.addListener('backButton', ()=>{ handleBackButton(); });
+  }catch(e){}
 }
 /* Miniatura da grade: JPEG pequeno (240px, qualidade 65) em base64.
    Mantido o base64 — o WebView do Capacitor não carrega content:// de
@@ -701,7 +768,11 @@ function showViewerItem(list){
   stage.onwheel=(e)=>{ e.preventDefault(); setZoom(zoom*(e.deltaY<0?1.15:0.87), e.clientX, e.clientY); };
 }
 function navViewer(dir){ const list=visibleItems(); viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list); }
-function closeViewer(){ stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); }
+/* Menu ⋮ do visualizador: as ações da antiga barra de baixo vivem nele. */
+function isViewerMenuOpen(){ const m=$('#viewerMenu'); return !!(m && m.classList.contains('open')); }
+function closeViewerMenu(){ const m=$('#viewerMenu'); if(m) m.classList.remove('open'); }
+function toggleViewerMenu(e){ if(e) e.stopPropagation(); const m=$('#viewerMenu'); if(m) m.classList.toggle('open'); }
+function closeViewer(){ closeViewerMenu(); stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); }
 /* ---------- Apresentação de slides ---------- */
 function stopSlideshow(){ if(slideTimer){ clearInterval(slideTimer); slideTimer=null; } const b=$('#btnSlides'); if(b) b.textContent='▶ Slides'; }
 function toggleSlideshow(){
@@ -839,6 +910,16 @@ async function init(){
   $('#detailsModal').onclick=(e)=>{ if(e.target.id==='detailsModal') e.target.classList.remove('open'); };
   $('#albumModal').onclick=(e)=>{ if(e.target.id==='albumModal') e.target.classList.remove('open'); };
   $('#btnCloseViewer').onclick=closeViewer;
+  // Menu ⋮ do visualizador: abre/fecha, fecha ao escolher uma ação ou
+  // ao tocar fora dele (o botão ⋮ para a propagação do clique).
+  const menuBtn=$('#btnViewerMenu'); if(menuBtn) menuBtn.onclick=(e)=>toggleViewerMenu(e);
+  const viewerMenu=$('#viewerMenu');
+  if(viewerMenu) viewerMenu.addEventListener('click',(e)=>{ if(e.target.closest('button')) closeViewerMenu(); });
+  document.addEventListener('click',(e)=>{
+    if(!isViewerMenuOpen()) return;
+    if(e.target.closest('#viewerMenu') || e.target.closest('#btnViewerMenu')) return;
+    closeViewerMenu();
+  });
   $('#btnPrev').onclick=()=>navViewer(-1);
   $('#btnNext').onclick=()=>navViewer(1);
   $('#btnZoomIn').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom+0.5); };
@@ -863,9 +944,11 @@ async function init(){
   document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) onAppResume(); });
   window.addEventListener('focus', ()=>{ onAppResume(); });
   try{
-    const AppPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-    if(AppPlugin && AppPlugin.addListener) AppPlugin.addListener('resume', ()=>{ onAppResume(); });
+    const App = getAppPlugin();
+    if(App && App.addListener) App.addListener('resume', ()=>{ onAppResume(); });
   }catch(e){}
+  // VOLTAR do Android: volta para a tela anterior em vez de fechar o app.
+  setupBackButton();
   await purgeExpiredTrash();
   await loadImported();
   render();
