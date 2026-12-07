@@ -1,10 +1,14 @@
 package com.lumina.galeria;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -53,7 +57,14 @@ import java.util.Set;
  *   com FileProvider): URIs do MediaStore são copiadas para o cache e itens
  *   importados chegam em base64 — sem depender da Web Share API, que não
  *   existe no WebView do Android com arquivos.
- * - deleteMedia: exclui via MediaStore (no Android 10+ pode exigir confirmação do usuário).
+ * - deleteMedia: exclui via MediaStore. No Android 10+, quando o sistema exige
+ *   confirmação, abre o diálogo real do Android (RecoverableSecurityException)
+ *   e só resolve depois da resposta do usuário — nada de "confirme no sistema"
+ *   sem tela nenhuma.
+ * - deleteMediaBatch: exclui vários itens de uma vez; no Android 11+ (API 30)
+ *   usa MediaStore.createDeleteRequest — UM único diálogo do sistema para
+ *   todos os arquivos. Em APIs antigas, tenta excluir direto e pede
+ *   confirmação por arquivo só para os que exigirem.
  * - getMediaPermissionState: devolve o estado REAL das permissões (granted / limited / denied).
  * - openSettings: abre as configurações do app para o usuário liberar o acesso total.
  *
@@ -74,6 +85,12 @@ import java.util.Set;
  */
 @CapacitorPlugin(
     name = "LuminaMedia",
+    // Códigos de retorno do diálogo de confirmação de exclusão do Android:
+    // o Bridge roteia o resultado para handleOnActivityResult() pelo código.
+    // (Na anotação vão os literais: a anotação não pode referenciar as
+    // constantes da própria classe. 9001 = REQUEST_DELETE_BATCH,
+    // 9002 = REQUEST_DELETE_SINGLE — mantenha os dois lados iguais.)
+    requestCodes = { 9001, 9002 },
     permissions = {
         @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES }),
         @Permission(alias = "mediaVideo", strings = { Manifest.permission.READ_MEDIA_VIDEO }),
@@ -82,6 +99,23 @@ import java.util.Set;
     }
 )
 public class LuminaMediaPlugin extends Plugin {
+
+    // Confirmação de exclusão do Android (diálogo do sistema): um PluginCall
+    // só pode ser resolvido uma vez, então guardamos o call pendente e o
+    // resolvemos em handleOnActivityResult(), quando o usuário responde.
+    private static final int REQUEST_DELETE_BATCH = 9001;
+    private static final int REQUEST_DELETE_SINGLE = 9002;
+    private static final int DELETE_MODE_NONE = 0;
+    private static final int DELETE_MODE_SINGLE = 1;
+    private static final int DELETE_MODE_BATCH = 2;
+    private static final int DELETE_MODE_BATCH_LEGACY = 3;
+    private PluginCall pendingDeleteCall;
+    private int pendingDeleteMode = DELETE_MODE_NONE;
+    private int pendingDeleteTotal;
+    private int pendingDeleteCount;
+    private ArrayList<Uri> pendingDeleteUris; // lote API <30: URIs ainda aguardando confirmação
+    private ArrayList<String> pendingDeletedUris; // URIs já excluídas de fato (para o JS remover só essas)
+    private Uri pendingSingleUri;
 
     private boolean isPermissionGranted(String permission) {
         // API do framework (sem androidx): evita depender de androidx.core
@@ -658,20 +692,237 @@ public class LuminaMediaPlugin extends Plugin {
     public void deleteMedia(PluginCall call) {
         String uriStr = call.getString("uri");
         if (uriStr == null) { call.reject("uri ausente"); return; }
+        if (pendingDeleteCall != null) { call.reject("Já há uma exclusão aguardando confirmação"); return; }
+        Uri uri = Uri.parse(uriStr);
         try {
-            Uri uri = Uri.parse(uriStr);
             int deleted = getContext().getContentResolver().delete(uri, null, null);
             JSObject ret = new JSObject();
             ret.put("deleted", deleted > 0);
             call.resolve(ret);
+        } catch (RecoverableSecurityException rse) {
+            // Android 10+: o sistema exige confirmação — abre o diálogo DE VERDADE
+            // com o IntentSender da exceção e resolve só depois da resposta.
+            pendingDeleteCall = call;
+            pendingDeleteMode = DELETE_MODE_SINGLE;
+            pendingSingleUri = uri;
+            pendingDeleteTotal = 1;
+            pendingDeleteCount = 0;
+            saveCall(call);
+            try {
+                IntentSender sender = rse.getUserAction().getActionIntent().getIntentSender();
+                launchDeleteSender(sender, REQUEST_DELETE_SINGLE);
+            } catch (Exception e) {
+                clearPendingDelete();
+                JSObject ret = new JSObject();
+                ret.put("deleted", false);
+                ret.put("needsConfirmation", true);
+                call.resolve(ret);
+            }
         } catch (SecurityException se) {
-            // Android 10+: a exclusão pode exigir confirmação do usuário (RecoverableSecurityException).
+            // Exclusão negada e sem diálogo recuperável oferecido pelo sistema.
             JSObject ret = new JSObject();
             ret.put("deleted", false);
             ret.put("needsConfirmation", true);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Não foi possível excluir: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Exclui vários itens de uma vez. Recebe {uris: ["content://..."]}.
+     * No Android 11+ (API 30) usa MediaStore.createDeleteRequest — UM único
+     * diálogo do sistema para todos os arquivos. Resolve {deleted, total,
+     * canceled, deletedUris} só depois da resposta do usuário.
+     */
+    @PluginMethod
+    public void deleteMediaBatch(PluginCall call) {
+        JSArray uris = call.getArray("uris");
+        if (uris == null || uris.length() == 0) { call.reject("Nenhum item para excluir"); return; }
+        if (pendingDeleteCall != null) { call.reject("Já há uma exclusão aguardando confirmação"); return; }
+        ArrayList<Uri> list = new ArrayList<>();
+        for (int i = 0; i < uris.length(); i++) {
+            try {
+                String s = uris.getString(i);
+                if (s != null && !s.isEmpty()) list.add(Uri.parse(s));
+            } catch (Exception ignored) {}
+        }
+        if (list.isEmpty()) { call.reject("Nenhum item para excluir"); return; }
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                PendingIntent pi = MediaStore.createDeleteRequest(getContext().getContentResolver(), list);
+                pendingDeleteCall = call;
+                pendingDeleteMode = DELETE_MODE_BATCH;
+                pendingDeleteTotal = list.size();
+                pendingDeleteCount = 0;
+                pendingDeleteUris = new ArrayList<>(list);
+                pendingDeletedUris = new ArrayList<>();
+                saveCall(call);
+                launchDeleteSender(pi.getIntentSender(), REQUEST_DELETE_BATCH);
+            } catch (Exception e) {
+                call.reject("Não foi possível pedir a exclusão: " + e.getMessage());
+            }
+            return;
+        }
+        // API < 30: sem createDeleteRequest — exclui direto o que der e pede
+        // confirmação por arquivo só para os que exigirem.
+        pendingDeleteCall = call;
+        pendingDeleteMode = DELETE_MODE_BATCH_LEGACY;
+        pendingDeleteTotal = list.size();
+        pendingDeleteCount = 0;
+        pendingDeletedUris = new ArrayList<>();
+        saveCall(call);
+        batchLegacyDelete(list);
+    }
+
+    /** Lote em API < 30: tenta excluir direto; os que exigirem confirmação vão para a fila. */
+    private void batchLegacyDelete(ArrayList<Uri> list) {
+        ArrayList<Uri> needsConfirm = new ArrayList<>();
+        for (Uri u : list) {
+            try {
+                if (getContext().getContentResolver().delete(u, null, null) > 0) {
+                    pendingDeleteCount++;
+                    pendingDeletedUris.add(u.toString());
+                }
+            } catch (RecoverableSecurityException rse) {
+                needsConfirm.add(u);
+            } catch (Exception ignored) {}
+        }
+        if (needsConfirm.isEmpty()) {
+            PluginCall call = pendingDeleteCall;
+            if (call != null) finishBatchDelete(call, false);
+            return;
+        }
+        pendingDeleteUris = needsConfirm;
+        launchSingleConfirmation(needsConfirm.get(0));
+    }
+
+    /** Tenta excluir UM arquivo; se o sistema exigir confirmação, abre o diálogo dele. */
+    private void launchSingleConfirmation(Uri uri) {
+        try {
+            int n = getContext().getContentResolver().delete(uri, null, null);
+            onSingleDeleteAttempted(uri, n > 0);
+        } catch (RecoverableSecurityException rse) {
+            try {
+                pendingSingleUri = uri;
+                launchDeleteSender(rse.getUserAction().getActionIntent().getIntentSender(), REQUEST_DELETE_SINGLE);
+            } catch (Exception e) {
+                onSingleDeleteAttempted(uri, false);
+            }
+        } catch (Exception ignored) {
+            onSingleDeleteAttempted(uri, false);
+        }
+    }
+
+    /** Avança a fila do lote API < 30 depois de uma tentativa por arquivo. */
+    private void onSingleDeleteAttempted(Uri uri, boolean wasDeleted) {
+        if (pendingDeleteMode != DELETE_MODE_BATCH_LEGACY) return;
+        if (wasDeleted) {
+            pendingDeleteCount++;
+            pendingDeletedUris.add(uri.toString());
+        }
+        if (pendingDeleteUris != null) pendingDeleteUris.remove(uri);
+        PluginCall call = pendingDeleteCall;
+        if (pendingDeleteUris != null && !pendingDeleteUris.isEmpty()) {
+            launchSingleConfirmation(pendingDeleteUris.get(0));
+            return;
+        }
+        if (call != null) finishBatchDelete(call, false);
+    }
+
+    /** Abre o diálogo de confirmação do sistema na thread de UI. */
+    private void launchDeleteSender(IntentSender sender, int requestCode) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            PluginCall call = pendingDeleteCall;
+            clearPendingDelete();
+            if (call != null) call.reject("Não foi possível abrir a confirmação do sistema");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startIntentSenderForResult(sender, requestCode, null, 0, 0, 0, null);
+            } catch (Exception e) {
+                PluginCall call = pendingDeleteCall;
+                clearPendingDelete();
+                if (call != null) call.reject("Não foi possível abrir a confirmação do sistema: " + e.getMessage());
+            }
+        });
+    }
+
+    private void clearPendingDelete() {
+        pendingDeleteCall = null;
+        pendingDeleteMode = DELETE_MODE_NONE;
+        pendingDeleteTotal = 0;
+        pendingDeleteCount = 0;
+        pendingDeleteUris = null;
+        pendingDeletedUris = null;
+        pendingSingleUri = null;
+    }
+
+    private void finishBatchDelete(PluginCall call, boolean canceled) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", pendingDeleteCount);
+        ret.put("total", pendingDeleteTotal);
+        ret.put("canceled", canceled);
+        JSArray gone = new JSArray();
+        if (pendingDeletedUris != null) {
+            for (String s : pendingDeletedUris) gone.put(s);
+        }
+        ret.put("deletedUris", gone);
+        clearPendingDelete();
+        call.resolve(ret);
+    }
+
+    private void finishSingleDelete(PluginCall call, boolean deleted, boolean userCanceled) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", deleted);
+        ret.put("userCanceled", userCanceled);
+        clearPendingDelete();
+        call.resolve(ret);
+    }
+
+    /**
+     * Resposta do diálogo de confirmação de exclusão do Android.
+     * O Bridge roteia para cá pelo requestCode (declarado na anotação
+     * @CapacitorPlugin). RESULT_OK = usuário confirmou; qualquer outro
+     * resultado = cancelou — e nada é excluído nesse caso.
+     */
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void handleOnActivityResult(int requestCode, int resultCode, Intent data) {
+        if (pendingDeleteCall == null) return;
+        PluginCall call = getSavedCall();
+        if (call == null) call = pendingDeleteCall;
+        if (requestCode == REQUEST_DELETE_BATCH) {
+            if (resultCode == Activity.RESULT_OK) {
+                // O sistema excluiu tudo o que foi confirmado no diálogo.
+                pendingDeleteCount = pendingDeleteTotal;
+                if (pendingDeleteUris != null) {
+                    pendingDeletedUris = new ArrayList<>();
+                    for (Uri u : pendingDeleteUris) pendingDeletedUris.add(u.toString());
+                }
+                finishBatchDelete(call, false);
+            } else {
+                finishBatchDelete(call, true);
+            }
+        } else if (requestCode == REQUEST_DELETE_SINGLE) {
+            Uri uri = pendingSingleUri;
+            if (resultCode == Activity.RESULT_OK && uri != null) {
+                boolean deleted = false;
+                try { deleted = getContext().getContentResolver().delete(uri, null, null) > 0; } catch (Exception ignored) {}
+                if (pendingDeleteMode == DELETE_MODE_BATCH_LEGACY) {
+                    onSingleDeleteAttempted(uri, deleted);
+                } else {
+                    finishSingleDelete(call, deleted, false);
+                }
+            } else {
+                if (pendingDeleteMode == DELETE_MODE_BATCH_LEGACY) {
+                    finishBatchDelete(call, true);
+                } else {
+                    finishSingleDelete(call, false, true);
+                }
+            }
         }
     }
 }

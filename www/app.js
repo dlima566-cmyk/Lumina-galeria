@@ -6,7 +6,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.1.7';
+const APP_VERSION = '2.1.8';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -942,23 +942,49 @@ async function deleteItems(list){
 
 /* ---------- Lixeira (30 dias) ---------- */
 function trashDaysLeft(t){ return Math.max(0, TRASH_DAYS - Math.floor((Date.now()-t.deletedAt)/(24*3600*1000))); }
-/* Apaga de verdade do aparelho (MediaStore) ou do IndexedDB (importado). */
+/* Apaga de verdade do aparelho (MediaStore) ou do IndexedDB (importado).
+   Devolve 'deleted' | 'canceled' | 'failed'. NÃO mostra toast: quem chama
+   decide a mensagem (sempre uma só). Se o usuário cancelar a confirmação
+   do sistema, o item continua na Lixeira. */
 async function deletePermanently(entry){
   const plugin=LuminaMedia();
   if(entry.source==='mediastore' && plugin && plugin.deleteMedia){
-    try{ const r=await plugin.deleteMedia({uri:entry.uri}); if(r && r.needsConfirmation){ toast('O Android pediu confirmação para excluir "'+entry.name+'" de vez. Confirme no sistema.'); return false; } }catch(e){ toast('Não foi possível excluir "'+entry.name+'" no sistema: '+(e.message||e)); return false; }
+    try{
+      const r=await plugin.deleteMedia({uri:entry.uri});
+      if(r && r.userCanceled) return 'canceled';
+      if(r && r.needsConfirmation) return 'failed';
+      // deleted:true, ou deleted:false porque o arquivo já não existia:
+      // nos dois casos não há mais nada para excluir.
+    }catch(e){ return 'failed'; }
   }
-  if(entry.source==='imported'){ try{ await idbDel(entry.id); }catch(e){} if(blobUrls.has(entry.id)){ URL.revokeObjectURL(blobUrls.get(entry.id)); blobUrls.delete(entry.id); } }
+  if(entry.source==='imported'){ try{ await idbDel(entry.id); }catch(e){ return 'failed'; } if(blobUrls.has(entry.id)){ URL.revokeObjectURL(blobUrls.get(entry.id)); blobUrls.delete(entry.id); } }
   trash = trash.filter(t=>t.id!==entry.id);
   saveTrash();
-  return true;
+  return 'deleted';
 }
 /* Na abertura, apaga de vez o que passou de 30 dias na Lixeira. */
 async function purgeExpiredTrash(){
   const limit=TRASH_DAYS*24*3600*1000, now=Date.now();
   const expired = trash.filter(t=>now - t.deletedAt > limit);
   if(!expired.length) return;
-  for(const t of [...expired]){ await deletePermanently(t); }
+  // Galeria: um único diálogo do sistema para todos (limpeza automática,
+  // sem toast). Importados: um a um no IndexedDB. Se o usuário cancelar,
+  // os itens ficam na Lixeira — não somem sem ser excluídos.
+  const sysItems=expired.filter(t=>t.source==='mediastore' && t.uri);
+  const plugin=LuminaMedia();
+  if(sysItems.length && plugin && plugin.deleteMediaBatch){
+    try{
+      const r=await plugin.deleteMediaBatch({uris: sysItems.map(t=>t.uri)});
+      if(!(r && r.canceled)){
+        const gone=new Set(Array.isArray(r && r.deletedUris) ? r.deletedUris : []);
+        for(const t of sysItems){ if(gone.has(t.uri)) trash=trash.filter(x=>x.id!==t.id); }
+      }
+    }catch(e){}
+  } else {
+    for(const t of [...sysItems]){ await deletePermanently(t); }
+  }
+  for(const t of expired.filter(t=>t.source!=='mediastore' || !t.uri)){ await deletePermanently(t); }
+  saveTrash();
 }
 async function restoreTrashItem(entry){
   trash = trash.filter(t=>t.id!==entry.id); saveTrash();
@@ -973,9 +999,32 @@ async function restoreTrashItem(entry){
 async function emptyTrash(){
   if(!trash.length) return;
   if(!confirm('Esvaziar a Lixeira? Os '+trash.length+' item(ns) serão excluídos de vez.')) return;
-  for(const t of [...trash]){ await deletePermanently(t); }
+  const plugin=LuminaMedia();
+  const sysItems=trash.filter(t=>t.source==='mediastore' && t.uri);
+  const impItems=trash.filter(t=>t.source!=='mediastore' || !t.uri);
+  let canceled=false;
+  if(sysItems.length && plugin && plugin.deleteMediaBatch){
+    // UM único diálogo do sistema para todos os arquivos da galeria.
+    try{
+      const r=await plugin.deleteMediaBatch({uris: sysItems.map(t=>t.uri)});
+      if(r && r.canceled){ canceled=true; }
+      else {
+        const gone=new Set(Array.isArray(r && r.deletedUris) ? r.deletedUris : []);
+        for(const t of sysItems){ if(gone.has(t.uri)) trash=trash.filter(x=>x.id!==t.id); }
+      }
+    }catch(e){ /* nada removido; o toast de restantes abaixo cobre */ }
+  } else {
+    for(const t of [...sysItems]){ const s=await deletePermanently(t); if(s==='canceled'){ canceled=true; break; } }
+  }
+  if(!canceled){
+    for(const t of [...impItems]){ await deletePermanently(t); }
+  }
+  saveTrash();
   renderTrashList(); render();
-  toast('Lixeira esvaziada.');
+  // Um único toast, sempre: nunca um por arquivo.
+  if(canceled) toast('Exclusão cancelada — os arquivos continuam na Lixeira.');
+  else if(trash.length) toast('Não foi possível excluir '+trash.length+' item(ns) — continuam na Lixeira.');
+  else toast('Lixeira esvaziada.');
 }
 function renderTrashList(){
   const el=$('#trashList'); if(!el) return;
@@ -986,7 +1035,7 @@ function renderTrashList(){
     const row=document.createElement('div'); row.className='trash-row';
     row.innerHTML=`<span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span><span class="t-info"><strong>${esc(t.name)}</strong><small>Excluído em ${fmtDate(t.deletedAt)} • ${trashDaysLeft(t)} dia(s) restante(s)</small></span>`;
     const rb=document.createElement('button'); rb.className='btn'; rb.textContent='Restaurar'; rb.onclick=()=>restoreTrashItem(t);
-    const db=document.createElement('button'); db.className='btn danger'; db.textContent='Excluir de vez'; db.onclick=async()=>{ if(!confirm('Excluir "'+t.name+'" definitivamente?')) return; await deletePermanently(t); renderTrashList(); render(); };
+    const db=document.createElement('button'); db.className='btn danger'; db.textContent='Excluir de vez'; db.onclick=async()=>{ if(!confirm('Excluir "'+t.name+'" definitivamente?')) return; const s=await deletePermanently(t); renderTrashList(); render(); if(s==='canceled') toast('Exclusão cancelada.'); else if(s==='failed') toast('Não foi possível excluir "'+t.name+'".'); };
     row.appendChild(rb); row.appendChild(db);
     el.appendChild(row);
   }

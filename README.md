@@ -94,7 +94,9 @@ Notas de build:
 ## Limitações conhecidas
 
 - No Android 10+, excluir uma foto/vídeo do sistema pode exigir confirmação
-  do usuário no próprio Android — o app avisa quando isso acontece.
+  do usuário: o app abre o diálogo do próprio Android (um só diálogo para
+  esvaziar a Lixeira toda) e só exclui o que for confirmado. Se você
+  cancelar, os arquivos continuam na Lixeira.
 - O APK gerado aqui é **debug** (não assinado para a Play Store). Para publicar
   na Play Store é preciso gerar um APK/AAB release assinado.
 - Na web/PWA, o app só vê os arquivos que você importar; o acesso total à
