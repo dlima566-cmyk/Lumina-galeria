@@ -791,23 +791,68 @@ function toggleHideCurrent(){
 function currentItem(){ return visibleItems()[viewerIndex]; }
 
 /* ---------- Ações ---------- */
+/* Compartilhar: 1) plugin nativo shareMedia (Intent do Android via FileProvider —
+   abre o seletor do sistema); 2) plugin Capacitor Share com CAMINHOS reais de
+   arquivo; 3) Web Share API com arquivos (só no navegador). O download só
+   acontece se tudo falhar — e só aí aparece o aviso de indisponível. */
+const MAX_SHARE_BASE64 = 25 * 1024 * 1024; // importados: base64 só até 25 MB
+function blobToBase64(blob){
+  return new Promise((res, rej)=>{
+    const r = new FileReader();
+    r.onload = ()=>{ const s = String(r.result || ''); res(s.includes(',') ? s.split(',')[1] : s); };
+    r.onerror = ()=>rej(r.error || new Error('leitura do arquivo'));
+    r.readAsDataURL(blob);
+  });
+}
 async function shareItems(list){
   if(!list.length) return;
+  const plugin = LuminaMedia();
+  // 1) Nativo: URIs do MediaStore vão direto; importados vão em base64 (até 25 MB).
+  if(plugin && plugin.shareMedia){
+    try{
+      const items = [];
+      for(const it of list){
+        if(it.source==='mediastore' && it.uri){
+          items.push({uri: it.uri, name: it.name, mime: it.mime || ''});
+        } else if(it.blobUrl){
+          const blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null);
+          if(!blob || blob.size > MAX_SHARE_BASE64) continue;
+          items.push({name: it.name, mime: blob.type || it.mime || '', base64: await blobToBase64(blob)});
+        }
+      }
+      if(items.length){ await plugin.shareMedia({items}); return; }
+    }catch(e){ console.warn('Lumina: shareMedia nativo falhou', e); }
+  }
+  // 2) Capacitor Share com CAMINHOS reais de arquivo (nunca só o nome).
+  const sp = SharePlugin();
+  if(sp){
+    try{
+      const paths = [];
+      for(const it of list){
+        if(it.source==='mediastore' && plugin && plugin.getFile){
+          try{ const r = await plugin.getFile({uri: it.uri}); const p = r.path || r.filePath || ''; if(p) paths.push(p); }catch(e){}
+        }
+      }
+      if(paths.length){ await sp.share({title:'Lumina Galeria', text:'Compartilhado da Lumina Galeria', files: paths}); return; }
+    }catch(e){ console.warn('Lumina: Share do Capacitor falhou', e); }
+  }
+  // 3) Web Share API com arquivos (navegador — no WebView do Android não existe).
   try{
-    const files=[];
+    const files = [];
     for(const it of list){
-      let blob=null;
-      if(it.blobUrl){ blob=await fetch(it.blobUrl).then(r=>r.blob()); }
-      else if(it.source==='mediastore'){ const src=await fullSrc(it); if(src) blob=await fetch(src).then(r=>r.blob()).catch(()=>null); }
+      let blob = null;
+      if(it.blobUrl){ blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null); }
+      else if(it.source==='mediastore'){ const src = await fullSrc(it); if(src) blob = await fetch(src).then(r=>r.blob()).catch(()=>null); }
       if(blob) files.push(new File([blob], it.name, {type: blob.type || it.mime || 'application/octet-stream'}));
     }
-    const sp=SharePlugin();
-    if(sp && files.length){ await sp.share({title:'Lumina Galeria', text:'Compartilhado da Lumina Galeria', files: files.map(f=>f.name), url:''}).catch(()=>{}); }
-    if(navigator.canShare && files.length && navigator.canShare({files})){ await navigator.share({files, title:'Lumina Galeria'}); toast('Compartilhado.'); return; }
-    if(navigator.share){ await navigator.share({title:'Lumina Galeria', text:list.map(x=>x.name).join(', ')}); return; }
-    // fallback: baixar o primeiro
-    const it=list[0]; const src=await fullSrc(it); const a=document.createElement('a'); a.href=src; a.download=it.name; a.click(); toast('Compartilhamento do sistema indisponível — arquivo baixado.');
-  }catch(e){ if(String(e).includes('Abort')) return; toast('Não foi possível compartilhar: '+String(e.message||e)); }
+    if(files.length && navigator.canShare && navigator.canShare({files})){ await navigator.share({files, title:'Lumina Galeria'}); return; }
+  }catch(e){ if(String(e && (e.name || e.message || e)).includes('Abort')) return; }
+  // 4) Último recurso: baixar o primeiro arquivo.
+  try{
+    const it = list[0]; const src = await fullSrc(it);
+    if(src){ const a = document.createElement('a'); a.href = src; a.download = it.name; a.click(); }
+  }catch(e){}
+  toast('Compartilhamento do sistema indisponível — arquivo baixado.');
 }
 /* Excluir move para a Lixeira (30 dias, com restauração) — não apaga de vez. */
 async function deleteItems(list){
