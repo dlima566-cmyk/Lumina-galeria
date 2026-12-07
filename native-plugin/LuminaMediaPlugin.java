@@ -7,14 +7,17 @@ import android.app.RecoverableSecurityException;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -53,6 +56,9 @@ import java.util.Set;
  * - getThumbnail: miniatura JPEG em base64 (loadThumbnail, API 29+; sem miniatura em APIs antigas).
  *   Padrão 240px / qualidade 65 para a grade ser rápida; o visualizador usa o arquivo original.
  * - getFile: copia o arquivo para o cache do app e devolve o caminho (para o WebView abrir).
+ * - saveEditedImage: salva uma imagem editada (base64 JPEG) na galeria, em
+ *   Pictures/Lumina, via MediaStore (API 29+, com IS_PENDING) ou arquivo
+ *   direto + MediaScanner (API < 29). Resolve {uri, name}.
  * - shareMedia: compartilha via seletor do sistema (ACTION_SEND / ACTION_SEND_MULTIPLE
  *   com FileProvider): URIs do MediaStore são copiadas para o cache e itens
  *   importados chegam em base64 — sem depender da Web Share API, que não
@@ -79,6 +85,11 @@ import java.util.Set;
  * concedida e o MediaStore só devolve as mídias selecionadas — o app detecta
  * isso como "limited" e pede o acesso total.
  *
+ * A localização (latitude/longitude) das mídias só vem no scan quando a
+ * permissão ACCESS_MEDIA_LOCATION está concedida (Android 10+); sem ela,
+ * lat/lng voltam 0.0 e o resto funciona normalmente — o JS não pode quebrar
+ * se o usuário negar essa permissão.
+ *
  * A consulta ao MediaStore NÃO usa LIMIT no sortOrder: alguns aparelhos /
  * versões do Android rejeitam "… DESC LIMIT n" no ContentResolver.query e o
  * cursor volta nulo/vazio. O limite é aplicado no loop Java.
@@ -95,6 +106,7 @@ import java.util.Set;
         @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES }),
         @Permission(alias = "mediaVideo", strings = { Manifest.permission.READ_MEDIA_VIDEO }),
         @Permission(alias = "mediaVisualUserSelected", strings = { Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED }),
+        @Permission(alias = "mediaLocation", strings = { Manifest.permission.ACCESS_MEDIA_LOCATION }),
         @Permission(alias = "storage", strings = { Manifest.permission.READ_EXTERNAL_STORAGE })
     }
 )
@@ -139,6 +151,10 @@ public class LuminaMediaPlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= 34) {
             userSelected = isPermissionGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
         }
+        boolean location = false;
+        if (Build.VERSION.SDK_INT >= 29) {
+            location = isPermissionGranted(Manifest.permission.ACCESS_MEDIA_LOCATION);
+        }
         boolean fullGranted = (Build.VERSION.SDK_INT >= 33) ? (images && video) : storage;
         // Android 14+: acesso parcial = usuário escolheu só algumas fotos/vídeos.
         boolean limited = !fullGranted && userSelected;
@@ -152,6 +168,7 @@ public class LuminaMediaPlugin extends Plugin {
         ret.put("video", video);
         ret.put("storage", storage);
         ret.put("userSelected", userSelected);
+        ret.put("location", location);
         return ret;
     }
 
@@ -165,7 +182,12 @@ public class LuminaMediaPlugin extends Plugin {
     @PluginMethod
     public void requestMediaPermissions(PluginCall call) {
         if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissionForAliases(new String[]{"mediaImages", "mediaVideo"}, call, "permCallback");
+            // ACCESS_MEDIA_LOCATION junto com as de mídia: sem ela o scan
+            // volta sem lat/lng (0.0). Se o usuário negar só ela, o resto
+            // continua funcionando — o callback resolve o estado real.
+            requestPermissionForAliases(new String[]{"mediaImages", "mediaVideo", "mediaLocation"}, call, "permCallback");
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            requestPermissionForAliases(new String[]{"storage", "mediaLocation"}, call, "permCallback");
         } else {
             requestPermissionForAlias("storage", call, "permCallback");
         }
@@ -248,6 +270,8 @@ public class LuminaMediaPlugin extends Plugin {
                 MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.WIDTH,
                 MediaStore.Images.Media.HEIGHT,
+                MediaStore.Images.Media.LATITUDE,
+                MediaStore.Images.Media.LONGITUDE,
                 MediaStore.Images.Media.BUCKET_DISPLAY_NAME
             };
         } else {
@@ -261,6 +285,8 @@ public class LuminaMediaPlugin extends Plugin {
                 MediaStore.Video.Media.WIDTH,
                 MediaStore.Video.Media.HEIGHT,
                 MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.LATITUDE,
+                MediaStore.Video.Media.LONGITUDE,
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME
             };
         }
@@ -282,6 +308,10 @@ public class LuminaMediaPlugin extends Plugin {
             int hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT);
             int bucketCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
             int durCol = "video".equals(type) ? c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION) : -1;
+            // Localização: coluna pode não existir em alguns aparelhos — usa
+            // getColumnIndex (>= 0) e nunca deixa o scan quebrar por isso.
+            int latCol = c.getColumnIndex("image".equals(type) ? MediaStore.Images.Media.LATITUDE : MediaStore.Video.Media.LATITUDE);
+            int lngCol = c.getColumnIndex("image".equals(type) ? MediaStore.Images.Media.LONGITUDE : MediaStore.Video.Media.LONGITUDE);
             while (c.moveToNext() && added < limit) {
                 long id = c.getLong(idCol);
                 String key = type + ":" + id;
@@ -304,6 +334,13 @@ public class LuminaMediaPlugin extends Plugin {
                 o.put("width", c.getInt(wCol));
                 o.put("height", c.getInt(hCol));
                 o.put("album", c.getString(bucketCol));
+                // Sem ACCESS_MEDIA_LOCATION (ou sem GPS na foto), o MediaStore
+                // devolve 0.0 — o JS trata como "sem localização".
+                double lat = 0.0, lng = 0.0;
+                if (latCol >= 0) { try { lat = c.getDouble(latCol); } catch (Exception ignored) {} }
+                if (lngCol >= 0) { try { lng = c.getDouble(lngCol); } catch (Exception ignored) {} }
+                o.put("lat", lat);
+                o.put("lng", lng);
                 if (durCol >= 0) o.put("duration", c.getLong(durCol) / 1000.0);
                 out.put(o);
                 added++;
@@ -326,6 +363,8 @@ public class LuminaMediaPlugin extends Plugin {
             MediaStore.Files.FileColumns.WIDTH,
             MediaStore.Files.FileColumns.HEIGHT,
             MediaStore.Files.FileColumns.DURATION,
+            MediaStore.Files.FileColumns.LATITUDE,
+            MediaStore.Files.FileColumns.LONGITUDE,
             MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
             MediaStore.Files.FileColumns.MEDIA_TYPE
         };
@@ -354,6 +393,8 @@ public class LuminaMediaPlugin extends Plugin {
             int durCol = c.getColumnIndex(MediaStore.Files.FileColumns.DURATION);
             int bucketCol = c.getColumnIndex(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME);
             int mediaTypeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE);
+            int latCol = c.getColumnIndex(MediaStore.Files.FileColumns.LATITUDE);
+            int lngCol = c.getColumnIndex(MediaStore.Files.FileColumns.LONGITUDE);
             if (idCol < 0 || mediaTypeCol < 0) {
                 errors.add("files: colunas _ID/MEDIA_TYPE ausentes");
                 return 0;
@@ -384,6 +425,11 @@ public class LuminaMediaPlugin extends Plugin {
                 o.put("width", wCol >= 0 ? c.getInt(wCol) : 0);
                 o.put("height", hCol >= 0 ? c.getInt(hCol) : 0);
                 o.put("album", bucketCol >= 0 ? c.getString(bucketCol) : null);
+                double lat = 0.0, lng = 0.0;
+                if (latCol >= 0) { try { lat = c.getDouble(latCol); } catch (Exception ignored) {} }
+                if (lngCol >= 0) { try { lng = c.getDouble(lngCol); } catch (Exception ignored) {} }
+                o.put("lat", lat);
+                o.put("lng", lng);
                 if ("video".equals(type) && durCol >= 0) o.put("duration", c.getLong(durCol) / 1000.0);
                 out.put(o);
                 added++;
@@ -481,6 +527,98 @@ public class LuminaMediaPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Não foi possível copiar o arquivo: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Salva uma imagem editada (base64 JPEG) na galeria, em Pictures/Lumina.
+     * Recebe {base64, name}. Resolve {uri, name} com a content:// da imagem
+     * salva. Nome ausente vira "Lumina editada <timestamp>.jpg".
+     * API 29+: insert no MediaStore com IS_PENDING=1 durante a escrita e
+     * 0 ao final (a foto só aparece na galeria depois de pronta).
+     * API < 29: escreve o arquivo direto em Pictures/Lumina e avisa o
+     * MediaScanner para a foto aparecer na galeria.
+     */
+    @PluginMethod
+    public void saveEditedImage(PluginCall call) {
+        String base64 = call.getString("base64");
+        String name = call.getString("name");
+        if (base64 == null || base64.trim().isEmpty()) {
+            call.reject("Imagem vazia: nenhum dado para salvar");
+            return;
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = "Lumina editada " + System.currentTimeMillis() + ".jpg";
+        }
+        // Nome seguro e sempre .jpg (a imagem editada chega como JPEG).
+        String safe = sanitizeShareName(name);
+        int dot = safe.lastIndexOf('.');
+        if (dot > 0 && safe.length() - dot <= 5) safe = safe.substring(0, dot) + ".jpg";
+        else safe = safe + ".jpg";
+        byte[] data;
+        try {
+            data = Base64.decode(base64, Base64.DEFAULT);
+        } catch (Exception e) {
+            call.reject("Imagem inválida: não foi possível decodificar: " + e.getMessage());
+            return;
+        }
+        if (data.length == 0) {
+            call.reject("Imagem vazia: nenhum dado para salvar");
+            return;
+        }
+        try {
+            Uri savedUri;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Lumina");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                ContentResolver cr = getContext().getContentResolver();
+                Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    call.reject("Não foi possível salvar a imagem na galeria");
+                    return;
+                }
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) {
+                        try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+                        call.reject("Não foi possível salvar a imagem na galeria");
+                        return;
+                    }
+                    out.write(data);
+                } catch (Exception e) {
+                    // Escrita falhou: remove o registro vazio do MediaStore.
+                    try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+                    throw e;
+                }
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(uri, values, null, null);
+                savedUri = uri;
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Lumina");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    call.reject("Não foi possível criar a pasta Lumina na galeria");
+                    return;
+                }
+                File file = new File(dir, safe);
+                int n = 1;
+                while (file.exists()) {
+                    file = new File(dir, safe.substring(0, safe.length() - 4) + "-" + (n++) + ".jpg");
+                }
+                try (OutputStream out = new FileOutputStream(file)) {
+                    out.write(data);
+                }
+                MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{"image/jpeg"}, null);
+                savedUri = Uri.fromFile(file);
+            }
+            JSObject ret = new JSObject();
+            ret.put("uri", savedUri.toString());
+            ret.put("name", safe);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Não foi possível salvar a imagem editada: " + e.getMessage());
         }
     }
 

@@ -44,6 +44,9 @@
     <!-- Android 14+: acesso parcial (só fotos/vídeos selecionados) — declarado
          para o app detectar quando o usuário escolheu acesso limitado -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <!-- Android 10+: latitude/longitude das mídias no scan (opcional — sem ela,
+         lat/lng voltam 0.0 e o resto funciona). Pedida junto com as de mídia. -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <!-- Android 12 e anteriores -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />

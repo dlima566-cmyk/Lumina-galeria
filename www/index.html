@@ -9,6 +9,11 @@
 <link rel="manifest" href="manifest.json" />
 <link rel="icon" type="image/svg+xml" href="icon.svg" />
 <link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="features/editor.css" />
+<link rel="stylesheet" href="features/vault.css" />
+<link rel="stylesheet" href="features/duplicates.css" />
+<link rel="stylesheet" href="features/freespace.css" />
+<link rel="stylesheet" href="features/map.css" />
 </head>
 <body>
 <header>
@@ -95,6 +100,7 @@
   <span class="n" id="selCount">0 selecionados</span>
   <button class="btn" id="btnShareSel">Compartilhar</button>
   <button class="btn" id="btnFavSel">Favoritar</button>
+  <button class="btn" id="btnVaultSel">🔒 Cofre</button>
   <button class="btn" id="btnDelSel">Excluir</button>
   <button class="btn ghost" id="btnCancelSel">Cancelar</button>
 </div>
@@ -144,7 +150,9 @@
     <button class="v-menu-item" id="btnPrev" role="menuitem">‹ Anterior</button>
     <button class="v-menu-item" id="btnNext" role="menuitem">Próxima ›</button>
     <button class="v-menu-item" id="btnRotate" role="menuitem">⟳ Girar</button>
+    <button class="v-menu-item" id="btnEdit" role="menuitem">✏️ Editar</button>
     <button class="v-menu-item" id="btnHide" role="menuitem">🙈 Ocultar</button>
+    <button class="v-menu-item" id="btnVault" role="menuitem">🔒 Mover para o cofre</button>
     <button class="v-menu-item" id="btnSlides" role="menuitem">▶ Slides</button>
     <button class="v-menu-item" id="btnFav" role="menuitem">⭐ Favorito</button>
     <button class="v-menu-item" id="btnShare" role="menuitem">Compartilhar</button>
@@ -156,5 +164,11 @@
 
 <div id="toasts"></div>
 <script src="app.js"></script>
+<script src="features/editor.js"></script>
+<script src="features/vault.js"></script>
+<script src="features/duplicates.js"></script>
+<script src="features/freespace.js"></script>
+<script src="features/map.js"></script>
+<script src="features/grid-pinch.js"></script>
 </body>
 </html>

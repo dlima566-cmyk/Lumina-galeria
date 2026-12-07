@@ -77,6 +77,18 @@ Tema escuro `#131314` (paleta do Google Fotos dark), em português.
   O download só acontece se nenhum compartilhamento estiver disponível — e o
   aviso mostra o motivo real da falha. O rodapé da grade mostra a versão do
   app (ex.: v2.1.6) para confirmar qual APK está instalado.
+- **Novidades da v2.3.0:** **editor de fotos** no visualizador (menu ⋮ →
+  Editar: girar de verdade, espelhar, filtros, brilho/contraste/saturação e
+  corte — salva uma cópia na galeria, sem tocar no original); **Cofre**
+  (Biblioteca → Cofre: pasta trancada com PIN de 4 dígitos, os itens somem
+  da grade, da busca, das Memórias e dos álbuns); **fotos duplicadas**
+  (Biblioteca → Fotos duplicadas: encontra cópias iguais e manda as
+  repetidas para a Lixeira); **liberar espaço** (Biblioteca → Liberar
+  espaço: capturas antigas, vídeos grandes e Lixeira, tudo para a
+  Lixeira); **Mapa** (Biblioteca → Mapa: fotos com localização no mapa,
+  com marcadores por lugar); **pinça na grade** (dois dedos na grade
+  mudam o tamanho das miniaturas, de 2 a 6 colunas). O scan também traz
+  latitude/longitude das fotos (com a permissão de localização).
 
 ## Rodar na web (teste)
 

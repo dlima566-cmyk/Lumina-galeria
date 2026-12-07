@@ -1,0 +1,144 @@
+/* Lumina Galeria — Liberar espaço (v2.3.0, feature 4/6)
+   Estilos da tela "Biblioteca → Liberar espaço" (www/features/freespace.js).
+   Reusa as variáveis do tema escuro definidas em styles.css (:root):
+   --bg #131314, --panel #1F1F1F, --border #2D2E30, --text #E3E3E3,
+   --muted #9AA0A6, --accent #A8C7FA, --danger #F28B82. */
+
+.fs-modal{
+  position:fixed; inset:0; z-index:80;
+  background:var(--bg);
+  color:var(--text);
+  display:flex; flex-direction:column;
+  overflow:hidden;
+}
+.fs-top{
+  display:flex; align-items:center; gap:12px;
+  padding:14px 16px 8px;
+  flex:0 0 auto;
+}
+.fs-back{
+  width:40px; height:40px; flex:0 0 auto;
+  border:1px solid var(--border); border-radius:50%;
+  background:var(--panel); color:var(--text);
+  font-size:26px; line-height:1;
+  display:flex; align-items:center; justify-content:center;
+  cursor:pointer;
+}
+.fs-back:active{ background:#2D2E30; }
+.fs-title{
+  margin:0; font-size:20px; font-weight:600;
+}
+.fs-intro{
+  margin:0 16px 12px; padding:0;
+  font-size:13px; line-height:1.5; color:var(--muted);
+  flex:0 0 auto;
+}
+.fs-body{
+  flex:1 1 auto; overflow-y:auto;
+  padding:0 16px 16px;
+  -webkit-overflow-scrolling:touch;
+}
+.fs-section{
+  margin-bottom:24px;
+}
+.fs-sec-head{
+  display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;
+  margin-bottom:8px;
+}
+.fs-sec-head h3{
+  margin:0; font-size:16px; font-weight:600;
+}
+.fs-sec-summary{
+  font-size:13px; color:var(--muted);
+}
+.fs-select-all{
+  margin-left:auto;
+  background:transparent; border:0; padding:4px 0;
+  color:var(--accent); font-size:13px; font-weight:600;
+  cursor:pointer; text-align:right;
+}
+.fs-select-all:active{ opacity:.7; }
+.fs-empty{
+  margin:4px 0 0; padding:12px;
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:12px;
+  font-size:13px; color:var(--muted);
+}
+.fs-more{
+  margin:8px 0 0; font-size:13px; color:var(--muted);
+}
+.fs-row{
+  display:flex; align-items:center; gap:12px;
+  width:100%; padding:10px 8px;
+  background:transparent; border:0;
+  border-bottom:1px solid var(--border);
+  text-align:left; color:var(--text);
+  cursor:pointer;
+}
+.fs-row:last-of-type{ border-bottom:0; }
+.fs-row.selected{ background:#2D2E30; border-radius:12px; }
+.fs-row.selected + .fs-row{ border-bottom-color:transparent; }
+.fs-check{
+  width:24px; height:24px; flex:0 0 24px;
+  border:2px solid var(--muted); border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:14px; color:transparent;
+  background:transparent;
+}
+.fs-row.selected .fs-check{
+  background:var(--accent); border-color:var(--accent); color:#131314;
+}
+.fs-thumb{
+  width:56px; height:56px; flex:0 0 56px;
+  border-radius:8px; overflow:hidden;
+  background:var(--panel);
+  display:flex; align-items:center; justify-content:center;
+  font-size:22px;
+}
+.fs-thumb img{
+  width:100%; height:100%; object-fit:cover; display:block;
+}
+.fs-info{
+  flex:1 1 auto; min-width:0;
+  display:flex; flex-direction:column; gap:2px;
+}
+.fs-info strong{
+  font-size:14px; font-weight:500;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.fs-info small{
+  font-size:12px; color:var(--muted);
+}
+.fs-trash-row{ cursor:default; }
+.fs-empty-trash{
+  margin-top:12px;
+  background:var(--danger); border:1px solid var(--danger);
+  color:#131314; font-size:14px; font-weight:600;
+  border-radius:999px; padding:10px 18px;
+  cursor:pointer;
+}
+.fs-empty-trash:disabled{ opacity:.5; }
+.fs-empty-trash:active{ opacity:.8; }
+.fs-footer{
+  flex:0 0 auto;
+  display:flex; align-items:center; gap:12px;
+  padding:12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  background:var(--panel);
+  border-top:1px solid var(--border);
+}
+.fs-total{
+  flex:1 1 auto; min-width:0;
+  font-size:14px; color:var(--text);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.fs-move-btn{
+  flex:0 0 auto;
+  background:var(--accent); border:1px solid var(--accent);
+  color:#131314; font-size:14px; font-weight:600;
+  border-radius:999px; padding:10px 18px;
+  cursor:pointer;
+}
+.fs-move-btn:disabled{
+  background:#2D2E30; border-color:#2D2E30; color:var(--muted);
+}
+.fs-move-btn:active:not(:disabled){ opacity:.85; }

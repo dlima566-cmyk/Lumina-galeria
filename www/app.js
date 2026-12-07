@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3.0';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -115,6 +115,7 @@ function memoriesGroups(){
   const now = new Date(), cutoff = Date.now() - 30 * 86400000;
   const groups = new Map();
   for(const it of items){
+    if(window.LuminaVault && LuminaVault.isVaulted(it.id)) continue;
     if(!it.date || it.date >= cutoff) continue;
     const d = new Date(it.date), key = d.getFullYear() + '-' + d.getMonth();
     if(!groups.has(key)) groups.set(key, []);
@@ -133,7 +134,7 @@ function memoriesGroups(){
 }
 function renderMemories(){
   const sec = $('#memories'); if(!sec) return;
-  const key = String(items.length);
+  const key = String(items.length) + ':' + (window.LuminaVault ? LuminaVault.count() : 0);
   if(key === memoriesKey) return;
   memoriesKey = key;
   const groups = memoriesGroups();
@@ -166,15 +167,16 @@ function renderMemories(){
    filtra a grade da aba Fotos por ele e volta para a aba Fotos. */
 function renderCollections(){
   const el = $('#collectionsGrid'); if(!el) return;
-  const sysAlbums = [...new Set(items.map(x=>x.album || 'Outros'))].sort();
+  const visItems = window.LuminaVault ? items.filter(x=>!LuminaVault.isVaulted(x.id)) : items;
+  const sysAlbums = [...new Set(visItems.map(x=>x.album || 'Outros'))].sort();
   let html = '';
   for(const a of sysAlbums){
-    const list = items.filter(x=>(x.album || 'Outros') === a);
+    const list = visItems.filter(x=>(x.album || 'Outros') === a);
     const cover = list.slice().sort((x, y)=>y.date - x.date)[0];
     html += `<button class="collection-card" data-album="sys:${esc(a)}"><span class="cover" data-cover="${cover ? cover.id : ''}">${cover ? '' : '📁'}</span><span class="c-info"><strong>${esc(a)}</strong><small>${list.length} ${list.length === 1 ? 'item' : 'itens'}</small></span></button>`;
   }
   for(const al of albums){
-    const list = items.filter(x=>al.itemIds.includes(x.id));
+    const list = visItems.filter(x=>al.itemIds.includes(x.id));
     const cover = list.slice().sort((x, y)=>y.date - x.date)[0];
     html += `<button class="collection-card" data-album="${esc(al.id)}"><span class="cover" data-cover="${cover ? cover.id : ''}">${cover ? '' : '📁'}</span><span class="c-info"><strong>📁 ${esc(al.name)}</strong><small>${al.itemIds.length} ${al.itemIds.length === 1 ? 'item' : 'itens'}</small></span></button>`;
   }
@@ -185,7 +187,7 @@ function renderCollections(){
   // Capas: preenche com a miniatura do item mais recente de cada álbum.
   el.querySelectorAll('.cover[data-cover]').forEach(cv=>{
     const id = cv.dataset.cover; if(!id) return;
-    const it = items.find(x=>x.id === id); if(!it) return;
+    const it = visItems.find(x=>x.id === id); if(!it) return;
     thumbFor(it).then(src=>{
       if(!src) return;
       const img = document.createElement('img'); img.src = src; img.alt = ''; cv.appendChild(img);
@@ -195,13 +197,27 @@ function renderCollections(){
 /* ---------- Biblioteca (aba) ----------
    Lixeira (com a quantidade, abre o modal), Ocultos e Favoritos (aplicam o
    filtro e vão para Fotos) e Sobre o Lumina, com a versão do app. */
+/* Subtítulo da linha "Mapa" na Biblioteca: quantas fotos têm localização. */
+function mapLibrarySub(){
+  try{
+    if(window.LuminaMap && typeof window.LuminaMap.countLocated === 'function'){
+      var n = window.LuminaMap.countLocated();
+      if(n > 0) return n + (n === 1 ? ' foto com localização' : ' fotos com localização');
+    }
+  }catch(e){}
+  return 'Suas fotos no mapa';
+}
 function renderLibrary(){
   const el = $('#libraryList'); if(!el) return;
   el.innerHTML = '';
   const rows = [
     {ico:'🗑', title:'Lixeira', sub: trash.length ? trash.length + ' item(ns) — excluídos de vez após 30 dias' : 'Vazia', act:()=>openTrash()},
+    {ico:'🔒', title:'Cofre', sub: window.LuminaVault ? (LuminaVault.count() ? LuminaVault.count() + ' item(ns) no Cofre' : 'Nenhum item no Cofre') : 'Cofre indisponível', act:()=>{ if(window.LuminaVault) LuminaVault.openVault(); else toast('Cofre indisponível.'); }},
+    {ico:'🖼️', title:'Fotos duplicadas', sub:'Encontre e apague cópias repetidas', act:()=>{ if(window.LuminaDuplicates) window.LuminaDuplicates.openDuplicates(); }},
+    {ico:'🧹', title:'Liberar espaço', sub: window.LuminaFreeSpace ? (window.LuminaFreeSpace.liberatableSummary() || 'Capturas antigas, vídeos grandes e Lixeira') : 'Capturas antigas, vídeos grandes e Lixeira', act:()=>{ if(window.LuminaFreeSpace) window.LuminaFreeSpace.openFreeSpace(); }},
     {ico:'🙈', title:'Ocultos', sub: hidden.size ? hidden.size + ' item(ns) oculto(s)' : 'Nenhum item oculto', act:()=>{ filter = 'hidden'; const fs = $('#filter'); if(fs) fs.value = 'hidden'; pageTarget = PAGE_SIZE; render(); switchTab('fotos'); }},
     {ico:'⭐', title:'Favoritos', sub: favs.size ? favs.size + ' favorito(s)' : 'Nenhum favorito', act:()=>{ filter = 'fav'; const fs = $('#filter'); if(fs) fs.value = 'fav'; pageTarget = PAGE_SIZE; render(); switchTab('fotos'); }},
+    {ico:'🗺️', title:'Mapa', sub: mapLibrarySub(), act:()=>{ if(window.LuminaMap) window.LuminaMap.openMap(); }},
     {ico:'ℹ️', title:'Sobre o Lumina', sub:'Lumina Galeria v' + APP_VERSION, act:()=>toast('Lumina Galeria v' + APP_VERSION)},
   ];
   for(const r of rows){
@@ -348,7 +364,7 @@ async function scanDeviceMedia(opts){
       // Lotes em segundo plano re-leem a janela: não duplica o que já veio.
       if(items.some(x=>x.id===id)) continue;
       const type = (m.type || (String(m.mimeType||'').startsWith('video')?'video':'image'));
-      items.push({id, name:m.name||m.displayName||('Mídia '+(added+1)), type, mime:m.mimeType||'', size:Number(m.size)||0, date:Number(m.dateTaken||m.dateAdded||m.dateModified||0)* (Number(m.dateTaken||0)>1e12?1:1000) || Date.now(), width:Number(m.width)||0, height:Number(m.height)||0, duration:Number(m.duration)||0, album:m.album||m.bucket||'Câmera', source:'mediastore', uri, path:m.path||''});
+      items.push({id, name:m.name||m.displayName||('Mídia '+(added+1)), type, mime:m.mimeType||'', size:Number(m.size)||0, date:Number(m.dateTaken||m.dateAdded||m.dateModified||0)* (Number(m.dateTaken||0)>1e12?1:1000) || Date.now(), width:Number(m.width)||0, height:Number(m.height)||0, duration:Number(m.duration)||0, album:m.album||m.bucket||'Câmera', source:'mediastore', uri, path:m.path||'', lat:Number(m.lat)||0, lng:Number(m.lng)||0});
       added++;
     }
     // Diagnóstico com a contagem REAL do que está carregado (não do lote).
@@ -474,12 +490,21 @@ function onAppResume(){
    navegador, o botão voltar do navegador continua funcionando normalmente. */
 let lastBackAt = 0;
 function handleBackButton(){
+  // Overlays das features v2.3.0 (editor, mapa, liberar espaço, duplicadas): fecham antes de qualquer outra ação.
+  if(window.LuminaEditor && document.querySelector('.lum-ed-overlay')){ window.LuminaEditor.closeEditor(); return; }
+  if(window.LuminaMap && window.LuminaMap.isOpen()){ window.LuminaMap.closeMap(); return; }
+  if(window.LuminaFreeSpace && window.LuminaFreeSpace.isOpen()){ window.LuminaFreeSpace.closeFreeSpace(); return; }
+  const dupEl = document.getElementById('dupScreen');
+  if(window.LuminaDuplicates && dupEl && !dupEl.hidden){ window.LuminaDuplicates.closeDuplicates(); return; }
   // Menu ⋮ do visualizador aberto: fecha só o menu, o visualizador fica.
   if(isViewerMenuOpen()){ closeViewerMenu(); return; }
   // a. Visualizador aberto: fecha (para o slideshow e pausa o vídeo).
   const viewerEl = $('#viewer');
   if(viewerEl && viewerEl.classList.contains('open')){ closeViewer(); return; }
-  // b. Algum modal aberto (detalhes, novo álbum, Lixeira): fecha o modal.
+  // b. Cofre aberto: fecha pelo próprio closeVault (restaura a rolagem).
+  const vaultModal = document.getElementById('vaultModal');
+  if(vaultModal && vaultModal.classList.contains('open')){ if(window.LuminaVault) LuminaVault.closeVault(); else vaultModal.classList.remove('open'); return; }
+  // b2. Algum modal aberto (detalhes, novo álbum, Lixeira): fecha o modal.
   const openModal = ['#detailsModal', '#albumModal', '#trashModal']
     .map(s=>$(s)).find(m=>m && m.classList.contains('open'));
   if(openModal){ openModal.classList.remove('open'); return; }
@@ -683,6 +708,8 @@ async function loadImported(){
 /* ---------- Filtragem / ordenação / render ---------- */
 function visibleItems(){
   let list = items.slice();
+  // Itens no Cofre não aparecem em lugar nenhum (grade, busca, visualizador).
+  if(window.LuminaVault) list=list.filter(x=>!LuminaVault.isVaulted(x.id));
   // Ocultos ficam fora da grade; só aparecem com o filtro "Ocultos".
   if(filter==='hidden') list=list.filter(x=>hidden.has(x.id));
   else list=list.filter(x=>!hidden.has(x.id));
@@ -747,12 +774,13 @@ function removeSentinel(){
 }
 function updateCounts(list){
   list = list || visibleItems();
-  countEl.textContent = list.length + (list.length===1?' item':' itens') + ' • ' + items.filter(x=>x.type==='image').length + ' fotos • ' + items.filter(x=>x.type==='video').length + ' vídeos';
+  countEl.textContent = list.length + (list.length===1?' item':' itens') + ' • ' + list.filter(x=>x.type==='image').length + ' fotos • ' + list.filter(x=>x.type==='video').length + ' vídeos';
 }
 function renderAlbums(){
-  const sysAlbums = [...new Set(items.map(x=>x.album||'Outros'))].sort();
-  let html = `<button class="chip ${albumFilter==='all'?'active':''}" data-album="all">Todos <small>${items.length}</small></button>`;
-  for(const a of sysAlbums) html += `<button class="chip ${albumFilter==='sys:'+a?'active':''}" data-album="sys:${esc(a)}">${esc(a)} <small>${items.filter(x=>x.album===a).length}</small></button>`;
+  const visItems = window.LuminaVault ? items.filter(x=>!LuminaVault.isVaulted(x.id)) : items;
+  const sysAlbums = [...new Set(visItems.map(x=>x.album||'Outros'))].sort();
+  let html = `<button class="chip ${albumFilter==='all'?'active':''}" data-album="all">Todos <small>${visItems.length}</small></button>`;
+  for(const a of sysAlbums) html += `<button class="chip ${albumFilter==='sys:'+a?'active':''}" data-album="sys:${esc(a)}">${esc(a)} <small>${visItems.filter(x=>x.album===a).length}</small></button>`;
   for(const a of albums) html += `<button class="chip ${albumFilter===a.id?'active':''}" data-album="${esc(a.id)}">📁 ${esc(a.name)} <small>${a.itemIds.length}</small></button>`;
   albumsEl.innerHTML = html;
   albumsEl.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{ albumFilter=c.dataset.album; pageTarget=PAGE_SIZE; render(); });
@@ -770,7 +798,7 @@ function makeTile(it, idx){
   // Mover o dedo mais de ~12px cancela: rolar a grade nunca marca sem querer.
   let lpTimer=null, lpFired=false, lpX=0, lpY=0;
   const cancelLp=()=>{ clearTimeout(lpTimer); lpTimer=null; btn.classList.remove('pressing'); };
-  btn.addEventListener('pointerdown',(e)=>{ lpFired=false; lpX=e.clientX; lpY=e.clientY; clearTimeout(lpTimer); btn.classList.add('pressing'); lpTimer=setTimeout(()=>{ lpTimer=null; btn.classList.remove('pressing'); if(navigator.vibrate) navigator.vibrate(15); lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },450); });
+  btn.addEventListener('pointerdown',(e)=>{ lpFired=false; lpX=e.clientX; lpY=e.clientY; clearTimeout(lpTimer); btn.classList.add('pressing'); lpTimer=setTimeout(()=>{ if(window.__luminaGridPinch){ lpTimer=null; btn.classList.remove('pressing'); return; } lpTimer=null; btn.classList.remove('pressing'); if(navigator.vibrate) navigator.vibrate(15); lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },450); });
   btn.addEventListener('pointermove',(e)=>{ if(lpTimer && (Math.abs(e.clientX-lpX)>12 || Math.abs(e.clientY-lpY)>12)) cancelLp(); });
   btn.addEventListener('pointerup',cancelLp);
   btn.addEventListener('pointerleave',cancelLp);
@@ -866,6 +894,8 @@ function showViewerItem(list){
   if(hideBtn) hideBtn.style.display = inTrash ? 'none' : '';
   const delBtn=$('#btnDelete'); if(delBtn) delBtn.style.display = inTrash ? 'none' : '';
   const resBtn=$('#btnRestore'); if(resBtn) resBtn.style.display = inTrash ? '' : 'none';
+  const editBtn=$('#btnEdit'); if(editBtn) editBtn.style.display = (it.type==='video' || inTrash) ? 'none' : '';
+  const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.style.display = (inTrash || (window.LuminaVault && LuminaVault.isVaulted(it.id))) ? 'none' : '';
   const stage=$('#stage');
   const oldV=stage.querySelector('video'); if(oldV) oldV.pause();
   stage.innerHTML='';
@@ -1104,6 +1134,7 @@ async function deleteItems(list){
       if(blobUrls.has(it.id)){ URL.revokeObjectURL(blobUrls.get(it.id)); blobUrls.delete(it.id); }
     }
     items=items.filter(x=>x.id!==it.id); favs.delete(it.id);
+    if(window.LuminaVault) LuminaVault.removeFromVault([it.id]);
     albums.forEach(a=>a.itemIds=a.itemIds.filter(id=>id!==it.id));
   }
   saveTrash(); saveFavs(); saveAlbums(); selected.clear(); selecting=false; closeViewer(); render(); toast('Movido para a Lixeira.');
@@ -1267,6 +1298,7 @@ async function init(){
   const emptyBtn=$('#btnEmptyTrash'); if(emptyBtn) emptyBtn.onclick=()=>emptyTrash();
   $('#btnShareSel').onclick=()=>shareItems(items.filter(x=>selected.has(x.id)));
   $('#btnFavSel').onclick=()=>{ const ids=[...selected]; ids.forEach(id=>favs.has(id)?favs.delete(id):favs.add(id)); saveFavs(); selected.clear(); selecting=false; if(filter==='fav') render(); else ids.forEach(updateTileState); updateSelectBar(); toast('Favoritos atualizados.'); };
+  $('#btnVaultSel').onclick=()=>{ if(window.LuminaVault) LuminaVault.moveSelectedToVault(); };
   $('#btnDelSel').onclick=()=>deleteItems(items.filter(x=>selected.has(x.id)));
   $('#search').oninput=(e)=>{ query=e.target.value; pageTarget=PAGE_SIZE; render(); updateSearchCount(); };
   $('#search').addEventListener('keydown',(e)=>{ if(e.key==='Enter'){ e.preventDefault(); switchTab('fotos'); } });
@@ -1293,12 +1325,14 @@ async function init(){
   $('#btnZoomOut').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom-0.5); };
   const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._applyZoom) st._applyZoom(); };
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
+  const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.onclick=()=>{ if(window.LuminaVault) LuminaVault.moveCurrentToVault(); };
   const slidesBtn=$('#btnSlides'); if(slidesBtn) slidesBtn.onclick=()=>toggleSlideshow();
   $('#btnFav').onclick=()=>{ const it=currentItem(); if(!it) return; favs.has(it.id)?favs.delete(it.id):favs.add(it.id); saveFavs(); showViewerItem(); if(filter==='fav') render(); else updateTileState(it.id); };
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
   const resBtn=$('#btnRestore'); if(resBtn) resBtn.onclick=()=>{ const it=currentItem(); if(!it) return; closeViewer(); restoreTrashItem(it); };
+  const editBtn=$('#btnEdit'); if(editBtn) editBtn.onclick=()=>{ const it=currentItem(); if(it) LuminaEditor.openEditor(it); };
   document.addEventListener('keydown',(e)=>{ if(!$('#viewer').classList.contains('open')) return; if(e.key==='Escape') closeViewer(); if(e.key==='ArrowLeft') navViewer(-1); if(e.key==='ArrowRight') navViewer(1); });
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('./sw.js'); }catch(e){} }
   // Filtro padrão: tudo (fotos + vídeos), sem álbum pré-selecionado, mais recentes primeiro.

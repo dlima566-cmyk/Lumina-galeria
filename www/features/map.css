@@ -1,0 +1,136 @@
+/* Lumina Galeria — Mapa de fotos (v2.3.0, feature 5/6).
+   Estilos do modal do mapa. Tema escuro do app: fundo #131314,
+   superfícies #1F1F1F, bordas #2D2E30, texto #E3E3E3, secundário
+   #9AA0A6, destaque #A8C7FA.
+   O Leaflet não tem tema escuro oficial: o container, os controles,
+   os popups e a atribuição são reestilizados aqui para o tema escuro.
+   Os marcadores são divIcons próprios (sem imagens do Leaflet). */
+
+/* ---------- modal em tela cheia ---------- */
+.lumina-map-modal{
+  position:fixed;inset:0;z-index:70;
+  background:#131314;color:#E3E3E3;
+  display:flex;flex-direction:column;
+  font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+}
+.lumina-map-header{
+  display:flex;align-items:center;gap:8px;
+  padding:10px 12px;
+  background:rgba(19,19,20,.95);
+  border-bottom:1px solid #2D2E30;
+  flex-shrink:0;
+}
+.lumina-map-back{
+  background:transparent;border:0;color:#A8C7FA;
+  font-size:14px;font-weight:600;padding:8px 6px;
+}
+.lumina-map-title{
+  flex:1;margin:0;text-align:center;
+  font-size:16px;font-weight:700;
+}
+.lumina-map-close{
+  background:rgba(255,255,255,.12);border:0;color:#fff;
+  width:38px;height:38px;border-radius:50%;font-size:16px;
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;
+}
+.lumina-map-body{
+  flex:1;display:flex;flex-direction:column;
+  min-height:0;overflow:hidden;
+}
+
+/* ---------- mapa: ~65vh, resto para o painel ---------- */
+.lumina-map-view{
+  flex:0 0 65vh;
+  height:65vh;
+  background:#1F1F1F;
+  position:relative;
+}
+.lumina-map-empty{
+  display:flex;align-items:center;justify-content:center;
+  height:100%;padding:24px;text-align:center;
+  color:#9AA0A6;font-size:14px;line-height:1.6;
+}
+
+/* ---------- Leaflet no tema escuro ---------- */
+.lumina-map-view .leaflet-container{
+  background:#1F1F1F;color:#E3E3E3;
+  font-family:inherit;
+}
+.lumina-map-view .leaflet-control-zoom,
+.lumina-map-view .leaflet-bar{
+  border:1px solid #2D2E30;
+  box-shadow:0 4px 16px rgba(0,0,0,.5);
+}
+.lumina-map-view .leaflet-control-zoom a,
+.lumina-map-view .leaflet-bar a{
+  background:#1F1F1F;color:#E3E3E3;
+  border-bottom:1px solid #2D2E30;
+}
+.lumina-map-view .leaflet-control-zoom a:hover,
+.lumina-map-view .leaflet-bar a:hover{
+  background:#2D2E30;color:#E3E3E3;
+}
+.lumina-map-view .leaflet-control-attribution{
+  background:rgba(31,31,31,.85);color:#9AA0A6;
+  font-size:10px;
+}
+.lumina-map-view .leaflet-control-attribution a{color:#A8C7FA;}
+.lumina-map-view .leaflet-popup-content-wrapper{
+  background:#1F1F1F;color:#E3E3E3;
+  border:1px solid #2D2E30;border-radius:12px;
+  box-shadow:0 12px 32px rgba(0,0,0,.6);
+}
+.lumina-map-view .leaflet-popup-tip{background:#1F1F1F;}
+.lumina-map-view .leaflet-popup-content{font-size:13px;line-height:1.5;}
+.lumina-map-view .leaflet-popup-close-button{color:#9AA0A6 !important;}
+
+/* ---------- marcadores (divIcon próprio, com a contagem) ---------- */
+.lumina-map-divicon{background:transparent;border:0;}
+.lumina-map-marker{
+  display:flex;align-items:center;justify-content:center;
+  width:38px;height:38px;border-radius:50%;
+  background:#A8C7FA;color:#131314;
+  font-size:14px;font-weight:700;
+  border:2px solid #131314;
+  box-shadow:0 4px 14px rgba(0,0,0,.55);
+}
+.lumina-map-marker-selected .lumina-map-marker,
+.lumina-map-marker.lumina-map-marker-selected{
+  background:#8AB4F8;
+  outline:3px solid rgba(168,199,250,.55);
+  outline-offset:1px;
+}
+
+/* ---------- painel de fotos do lugar ---------- */
+.lumina-map-panel{
+  flex:1;min-height:0;overflow-y:auto;
+  padding:12px 14px calc(16px + env(safe-area-inset-bottom,0px));
+  background:#131314;
+  border-top:1px solid #2D2E30;
+}
+.lumina-map-panel-head{
+  display:flex;flex-direction:column;gap:2px;
+  margin-bottom:10px;
+}
+.lumina-map-panel-head strong{font-size:15px;}
+.lumina-map-panel-head small{color:#9AA0A6;font-size:12px;}
+.lumina-map-panel-hint{
+  color:#9AA0A6;font-size:13px;line-height:1.6;margin:8px 2px;
+}
+.lumina-map-thumbs{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(84px,1fr));
+  gap:4px;
+}
+.lumina-map-thumb{
+  position:relative;aspect-ratio:1;border-radius:4px;overflow:hidden;
+  background:#1F1F1F;border:1px solid #2D2E30;padding:0;
+  display:flex;align-items:center;justify-content:center;
+}
+.lumina-map-thumb:active{outline:2px solid #A8C7FA;outline-offset:1px;}
+.lumina-map-thumb img{
+  width:100%;height:100%;object-fit:cover;display:block;
+}
+.lumina-map-thumb-ph{
+  color:#9AA0A6;font-size:26px;
+}

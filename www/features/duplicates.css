@@ -1,0 +1,100 @@
+/* Lumina Galeria — Fotos duplicadas (v2.3.0, feature 3/6).
+   Tema escuro do app: fundo #131314, superfícies #1F1F1F,
+   bordas #2D2E30, texto #E3E3E3, secundário #9AA0A6,
+   destaque #A8C7FA, perigo #F28B82.
+   A tela fica acima do visualizador (z-index 80) e abaixo dos
+   toasts (z-index 90), para o "Movido para a Lixeira." continuar
+   visível durante a exclusão. */
+.dup-screen{
+  position:fixed; inset:0; z-index:85;
+  background:#131314; color:#E3E3E3;
+  display:flex; flex-direction:column;
+  overflow-y:auto; overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+}
+.dup-screen[hidden]{ display:none; }
+.dup-top{
+  position:sticky; top:0; z-index:2;
+  display:flex; align-items:center; gap:12px;
+  padding:calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+  background:rgba(19,19,20,.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid #2D2E30;
+}
+.dup-back{
+  flex-shrink:0; width:38px; height:38px; border-radius:50%;
+  border:0; background:rgba(255,255,255,.12); color:#fff;
+  font-size:22px; line-height:1;
+  display:flex; align-items:center; justify-content:center;
+}
+.dup-title{ flex:1; min-width:0; }
+.dup-crumb{ display:block; font-size:11px; color:#9AA0A6; }
+.dup-title h2{ margin:0; font-size:18px; font-weight:700; }
+.dup-cancel{ flex-shrink:0; }
+.dup-body{
+  flex:1; max-width:1100px; width:100%;
+  margin:0 auto; padding:14px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+}
+.dup-progress{ margin:6px 0 14px; }
+.dup-progress-text{ margin:0 0 8px; font-size:13px; color:#9AA0A6; }
+.dup-bar{
+  height:8px; border-radius:999px; background:#2D2E30; overflow:hidden;
+}
+.dup-bar-fill{
+  height:100%; width:0%;
+  background:#A8C7FA; border-radius:999px;
+  transition:width .15s ease;
+}
+.dup-summary{
+  margin:0 0 14px; font-size:13px; line-height:1.6; color:#9AA0A6;
+}
+.dup-actions-top{ margin:0 0 16px; }
+.dup-actions-top .btn{ width:100%; padding:12px; font-size:14px; }
+.dup-groups{ display:flex; flex-direction:column; gap:16px; }
+.dup-group{
+  background:#1F1F1F; border:1px solid #2D2E30;
+  border-radius:16px; padding:14px;
+}
+.dup-group-head{
+  font-size:13px; font-weight:700; color:#E3E3E3; margin:0 0 10px;
+}
+.dup-thumbs{
+  display:flex; gap:10px; overflow-x:auto;
+  padding-bottom:4px; scrollbar-width:none;
+}
+.dup-thumbs::-webkit-scrollbar{ display:none; }
+.dup-thumb{
+  flex-shrink:0; width:128px; margin:0;
+  border-radius:12px; overflow:hidden;
+  background:#131314; border:1px solid #2D2E30;
+}
+.dup-thumb img{
+  display:block; width:100%; aspect-ratio:1;
+  object-fit:cover; background:#1F1F1F;
+}
+.dup-thumb .dup-ph{
+  display:flex; align-items:center; justify-content:center;
+  width:100%; aspect-ratio:1; font-size:30px; color:#9AA0A6;
+}
+.dup-thumb.keep{ border-color:#A8C7FA; outline:1px solid #A8C7FA; }
+.dup-thumb.del{ opacity:.92; }
+.dup-thumb figcaption{ padding:8px; display:flex; flex-direction:column; gap:3px; }
+.dup-badge{
+  display:inline-block; align-self:flex-start;
+  font-size:11px; font-weight:700;
+  padding:3px 8px; border-radius:999px;
+}
+.dup-badge.keep{ background:#A8C7FA; color:#131314; }
+.dup-badge.del{ background:#F28B82; color:#131314; }
+.dup-meta{
+  font-size:11px; color:#E3E3E3;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.dup-meta.dim{ color:#9AA0A6; }
+.dup-del-group{ margin-top:12px; width:100%; }
+.dup-empty{ text-align:center; padding:56px 20px; color:#9AA0A6; }
+.dup-empty-ico{ font-size:44px; margin-bottom:12px; }
+.dup-empty-text{
+  margin:0 0 8px; font-size:16px; font-weight:700; color:#E3E3E3;
+}
+.dup-empty-sub{ margin:0; font-size:13px; line-height:1.6; }

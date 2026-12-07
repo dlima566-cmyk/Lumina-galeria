@@ -1,0 +1,36 @@
+/* Lumina Galeria — Cofre (Pasta Segura) v2.3.0.
+   Estilos do modal do Cofre, do teclado de PIN e da lista.
+   Mesmo tema escuro do app: fundo #131314, superfícies #1F1F1F,
+   texto #E3E3E3, secundário #9AA0A6, bordas #2D2E30, destaque #A8C7FA.
+   Os botões .btn/.btn.primary/.btn.danger vêm de styles.css. */
+.vault-modal{position:fixed;inset:0;z-index:85;background:rgba(0,0,0,.82);backdrop-filter:blur(4px);display:none;align-items:flex-start;justify-content:center;padding:0;overflow-y:auto}
+.vault-modal.open{display:flex}
+.vault-card{background:#1F1F1F;border:1px solid #2D2E30;border-radius:0;width:100%;max-width:520px;min-height:100%;padding:20px 18px 28px}
+@media(min-width:560px){
+  .vault-modal{align-items:center;padding:16px}
+  .vault-card{border-radius:18px;min-height:0;max-height:88vh;overflow-y:auto}
+}
+.vault-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.vault-head h3{margin:0;font-size:18px;color:#E3E3E3}
+.vault-close{background:rgba(255,255,255,.12);border:0;color:#fff;width:38px;height:38px;border-radius:50%;font-size:16px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.vault-body{display:flex;flex-direction:column;gap:12px}
+.vault-title{margin:6px 0 0;font-size:16px;color:#E3E3E3}
+.vault-sub{margin:0;color:#9AA0A6;font-size:13px;line-height:1.6}
+.vault-note{margin:18px 0 0;color:#9AA0A6;font-size:12px;line-height:1.6;text-align:center;border-top:1px solid #2D2E30;padding-top:14px}
+.vault-error{margin:0;color:#F28B82;font-size:13px;font-weight:600;text-align:center}
+.vault-dots{display:flex;gap:12px;justify-content:center;padding:14px 0 4px}
+.vault-dot{width:14px;height:14px;border-radius:50%;border:2px solid #9AA0A6;background:transparent}
+.vault-dot.filled{background:#A8C7FA;border-color:#A8C7FA}
+.vault-keypad{display:grid;grid-template-columns:repeat(3,72px);gap:12px;justify-content:center;padding:8px 0 4px}
+.vault-key{width:72px;height:72px;border-radius:50%;border:1px solid #2D2E30;background:#2D2E30;color:#E3E3E3;font-size:24px;font-weight:600}
+.vault-key:active{background:#3C4043;border-color:#A8C7FA}
+.vault-link{background:transparent;border:0;color:#A8C7FA;font-size:14px;font-weight:600;padding:8px;align-self:center}
+.vault-count{margin:4px 0 0;color:#E3E3E3;font-size:14px;font-weight:700}
+.vault-list{display:flex;flex-direction:column;gap:8px}
+.vault-row{display:flex;gap:10px;align-items:center;background:#131314;border:1px solid #2D2E30;border-radius:12px;padding:8px 10px}
+.vault-thumb{width:52px;height:52px;flex-shrink:0;border-radius:8px;overflow:hidden;background:#1F1F1F;border:1px solid #2D2E30;display:flex;align-items:center;justify-content:center;font-size:20px}
+.vault-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.vault-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.vault-info strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#E3E3E3}
+.vault-info small{color:#9AA0A6;font-size:11px;line-height:1.4}
+.vault-row .btn{padding:7px 10px;font-size:12px;flex-shrink:0}
