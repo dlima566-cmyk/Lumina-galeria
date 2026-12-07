@@ -49,14 +49,16 @@ Tema escuro `#131314` (paleta do Google Fotos dark), em português.
 - Visualizador em tela cheia com zoom de verdade (pinça com dois dedos, toque
   duplo para 2.5x, botões +/−, arrastar quando ampliado — vale também para o
   quadro do vídeo), girar a foto em 90° (só na exibição), apresentação de
-  slides (play/pause, 3s por foto), deslizar entre mídias, player de vídeo.
+  slides (play/pause, 3s por foto), deslizar entre mídias, player de vídeo
+  (o vídeo começa a tocar sozinho, com som, ao abrir o visualizador).
   As ações do visualizador (anterior/próxima, girar, ocultar, slides,
   favorito, compartilhar, detalhes, excluir) ficam no menu ⋮ no topo do
   visualizador, em vez de uma barra embaixo do vídeo/foto.
 - Seleção múltipla (segurar numa foto para começar), compartilhar, detalhes
   (data, tamanho, resolução/duração). Excluir move para a **Lixeira**: os itens
   ficam 30 dias, podendo ser restaurados, e só depois são apagados de vez
-  (aba Biblioteca → Lixeira). Fotos e vídeos podem ser
+  (aba Biblioteca → Lixeira). Na Lixeira, cada item tem miniatura e pode ser
+  aberto no visualizador (deslizando entre os itens da Lixeira). Fotos e vídeos podem ser
   ocultados da grade (Biblioteca → Ocultos, sem apagar o arquivo). Favoritos, álbuns,
   ocultos e Lixeira persistidos localmente.
 - **Botão VOLTAR do Android:** volta para a tela anterior em vez de fechar

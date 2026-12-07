@@ -108,6 +108,10 @@ main.wrap{padding-bottom:104px}
 .trash-row .t-info strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trash-row .t-info small{color:var(--muted);font-size:11px;line-height:1.4}
 .trash-row .btn{padding:7px 10px;font-size:12px;flex-shrink:0}
+.trash-row{cursor:pointer}
+.trash-row .t-thumb{width:52px;height:52px;flex-shrink:0;border-radius:8px;overflow:hidden;background:var(--card);border:1px solid var(--border);display:flex;align-items:center;justify-content:center}
+.trash-row .t-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.trash-row .t-thumb .t-ico{font-size:20px}
 .perm-actions{display:flex;gap:8px;flex-wrap:wrap}
 /* Coleções: grade de cartões de álbum com capa, nome e quantidade. */
 .collections{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;padding-bottom:24px}

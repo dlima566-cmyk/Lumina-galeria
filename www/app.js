@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -37,7 +37,7 @@ let albums = JSON.parse(localStorage.getItem('lumina:albums') || '[]'); // {id,n
 // {id,name,type,mime,size,date,width,height,duration,album,source,uri,path,deletedAt}
 let trash = JSON.parse(localStorage.getItem('lumina:trash') || '[]');
 const TRASH_DAYS = 30;
-function saveTrash(){ localStorage.setItem('lumina:trash', JSON.stringify(trash)); }
+function saveTrash(){ localStorage.setItem('lumina:trash', JSON.stringify(trash, (k,v)=> k==='blobUrl' ? undefined : v)); }
 function trashHas(it){ return trash.some(t=>t.id===it.id || (it.uri && t.uri && t.uri===it.uri)); }
 // Ocultos: ids fora da grade, sem apagar nada (volta pelo filtro "Ocultos").
 let hidden = new Set(JSON.parse(localStorage.getItem('lumina:hidden') || '[]'));
@@ -50,6 +50,8 @@ let currentTab = 'fotos';
    quantidade de itens (evita perder a rolagem da fileira a cada render). */
 let memoriesKey = '';
 let viewerIndex = -1, zoom = 1, panX = 0, panY = 0, rot = 0, lastTap = 0, slideTimer = null;
+let viewerList = null, viewerFromTrash = false; // visualizador aberto da Lixeira: navega só nela e volta para ela
+function currentList(){ return viewerList || visibleItems(); }
 // Estado do acesso automático à galeria do sistema:
 let permState = 'unknown';   // 'granted' | 'limited' | 'denied' | 'unknown'
 let loadingMedia = false, mediaScanned = false, scanning = false, lastScanAt = 0;
@@ -846,18 +848,27 @@ function updateSelectBar(){
 function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); updateTileState(id); updateSelectBar(); }
 
 /* ---------- Visualizador ---------- */
-function openViewer(idx){
-  const list=visibleItems(); if(!list.length) return;
-  viewerIndex=idx; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list);
+function openViewer(idx, list, fromTrash){
+  viewerList = list || null; viewerFromTrash = !!fromTrash;
+  const l=currentList(); if(!l.length) return;
+  viewerIndex=idx; zoom=1; panX=0; panY=0; rot=0; showViewerItem(l);
   $('#viewer').classList.add('open'); document.body.style.overflow='hidden';
 }
 function showViewerItem(list){
-  list = list || visibleItems();
+  list = list || currentList();
   const it=list[viewerIndex]; if(!it) return;
   $('#viewerTitle').textContent = it.name + ' • ' + fmtDate(it.date);
   $('#btnFav').textContent = favs.has(it.id) ? '★ Favorito' : '☆ Favorito';
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.textContent = hidden.has(it.id) ? '👁 Mostrar' : '🙈 Ocultar';
-  const stage=$('#stage'); stage.innerHTML='';
+  // Item da Lixeira: sem "Ocultar" nem "Excluir" (já está na Lixeira);
+  // aparece "Restaurar". Compartilhar, Favorito e zoom continuam valendo.
+  const inTrash = trash.some(t=>t.id===it.id);
+  if(hideBtn) hideBtn.style.display = inTrash ? 'none' : '';
+  const delBtn=$('#btnDelete'); if(delBtn) delBtn.style.display = inTrash ? 'none' : '';
+  const resBtn=$('#btnRestore'); if(resBtn) resBtn.style.display = inTrash ? '' : 'none';
+  const stage=$('#stage');
+  const oldV=stage.querySelector('video'); if(oldV) oldV.pause();
+  stage.innerHTML='';
   zoom=1; panX=0; panY=0; rot=0;
   const applyZoom=()=>{
     const el=stage.firstChild; if(!el || !el.style) return;
@@ -886,6 +897,12 @@ function showViewerItem(list){
       const v=document.createElement('video'); v.controls=true; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
       if(!src) v.outerHTML='';
       stage.appendChild(v); if(!src) stage.innerHTML='<p style="color:#94A3B8;padding:20px">Não foi possível abrir este vídeo. Verifique a permissão de mídia.</p>';
+      else {
+        // Autoplay com som (a abertura veio de um toque); se o WebView
+        // recusar, tenta mudo; se ainda recusar, os controles ficam para
+        // o usuário tocar no play — nunca trava a tela.
+        const p=v.play(); if(p && p.catch) p.catch(()=>{ v.muted=true; const q=v.play(); if(q && q.catch) q.catch(()=>{}); });
+      }
     } else {
       const img=document.createElement('img'); img.src=src||''; img.alt=it.name; stage.appendChild(img);
       if(!src) stage.innerHTML='<p style="color:#94A3B8;padding:20px">Não foi possível abrir esta foto. Verifique a permissão de mídia.</p>';
@@ -940,12 +957,12 @@ function showViewerItem(list){
   // Roda do mouse (navegador/desktop): zoom centrado no cursor.
   stage.onwheel=(e)=>{ e.preventDefault(); setZoom(zoom*(e.deltaY<0?1.15:0.87), e.clientX, e.clientY); };
 }
-function navViewer(dir){ const list=visibleItems(); viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list); }
+function navViewer(dir){ const list=currentList(); if(!list.length) return; viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list); }
 /* Menu ⋮ do visualizador: as ações da antiga barra de baixo vivem nele. */
 function isViewerMenuOpen(){ const m=$('#viewerMenu'); return !!(m && m.classList.contains('open')); }
 function closeViewerMenu(){ const m=$('#viewerMenu'); if(m) m.classList.remove('open'); }
 function toggleViewerMenu(e){ if(e) e.stopPropagation(); const m=$('#viewerMenu'); if(m) m.classList.toggle('open'); }
-function closeViewer(){ closeViewerMenu(); stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); }
+function closeViewer(){ closeViewerMenu(); stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); const fromTrash=viewerFromTrash; viewerFromTrash=false; viewerList=null; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } }
 /* ---------- Apresentação de slides ---------- */
 function stopSlideshow(){ if(slideTimer){ clearInterval(slideTimer); slideTimer=null; } const b=$('#btnSlides'); if(b) b.textContent='▶ Slides'; }
 function toggleSlideshow(){
@@ -961,7 +978,7 @@ function toggleHideCurrent(){
   else { hidden.add(it.id); toast('"'+it.name+'" ocultado. Veja em Biblioteca → Ocultos.'); }
   saveHidden(); closeViewer(); render();
 }
-function currentItem(){ return visibleItems()[viewerIndex]; }
+function currentItem(){ return currentList()[viewerIndex]; }
 
 /* ---------- Ações ---------- */
 /* Compartilhar: 1) plugin nativo shareMedia (Intent do Android via FileProvider —
@@ -1178,6 +1195,26 @@ async function emptyTrash(){
   else if(trash.length) toast('Não foi possível excluir '+trash.length+' item(ns) — continuam na Lixeira.');
   else toast('Lixeira esvaziada.');
 }
+/* Importado na Lixeira: o blob vive no IndexedDB — recria o blobUrl em
+   memória para ver o arquivo (nunca salvo: saveTrash tira o blobUrl). */
+async function ensureTrashBlob(entry){
+  if(entry.source!=='imported' || entry.blobUrl) return entry.blobUrl || '';
+  try{
+    const recs=await idbAll(); const rec=recs.find(r=>r.id===entry.id);
+    if(rec && rec.blob){ const url=URL.createObjectURL(rec.blob); blobUrls.set(entry.id,url); entry.blobUrl=url; return url; }
+  }catch(e){}
+  return '';
+}
+/* Abre um item da Lixeira no visualizador, navegando só entre os itens
+   da Lixeira (na mesma ordem da lista); ao fechar, volta para a Lixeira. */
+async function openTrashItem(entry){
+  const sorted=[...trash].sort((a,b)=>b.deletedAt-a.deletedAt);
+  const idx=sorted.findIndex(x=>x.id===entry.id);
+  if(idx<0) return;
+  await ensureTrashBlob(entry);
+  const m=$('#trashModal'); if(m) m.classList.remove('open');
+  openViewer(idx, sorted, true);
+}
 function renderTrashList(){
   const el=$('#trashList'); if(!el) return;
   const cnt=$('#trashCount'); if(cnt) cnt.textContent = trash.length ? trash.length+' item(ns) — excluídos de vez após 30 dias.' : 'A Lixeira está vazia.';
@@ -1185,7 +1222,18 @@ function renderTrashList(){
   if(!trash.length) return;
   for(const t of [...trash].sort((a,b)=>b.deletedAt-a.deletedAt)){
     const row=document.createElement('div'); row.className='trash-row';
-    row.innerHTML=`<span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span><span class="t-info"><strong>${esc(t.name)}</strong><small>Excluído em ${fmtDate(t.deletedAt)} • ${trashDaysLeft(t)} dia(s) restante(s)</small></span>`;
+    row.innerHTML=`<span class="t-thumb"><span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span></span><span class="t-info"><strong>${esc(t.name)}</strong><small>Excluído em ${fmtDate(t.deletedAt)} • ${trashDaysLeft(t)} dia(s) restante(s)</small></span>`;
+    // Miniatura do arquivo (ele ainda existe até a exclusão definitiva);
+    // o emoji fica como fallback enquanto carrega ou se falhar.
+    (async()=>{
+      try{
+        await ensureTrashBlob(t);
+        const src=await thumbFor(t);
+        if(src){ const im=document.createElement('img'); im.src=src; im.alt=t.name; const th=row.querySelector('.t-thumb'); if(th){ th.innerHTML=''; th.appendChild(im); } }
+      }catch(e){}
+    })();
+    // Tocar na linha (fora dos botões) abre o arquivo no visualizador.
+    row.onclick=(e)=>{ if(e.target.closest('button')) return; openTrashItem(t); };
     const rb=document.createElement('button'); rb.className='btn'; rb.textContent='Restaurar'; rb.onclick=()=>restoreTrashItem(t);
     const db=document.createElement('button'); db.className='btn danger'; db.textContent='Excluir de vez'; db.onclick=async()=>{ if(!confirm('Excluir "'+t.name+'" definitivamente?')) return; const s=await deletePermanently(t); renderTrashList(); render(); if(s==='canceled') toast('Exclusão cancelada.'); else if(s==='failed') toast('Não foi possível excluir "'+t.name+'".'); };
     row.appendChild(rb); row.appendChild(db);
@@ -1250,6 +1298,7 @@ async function init(){
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
+  const resBtn=$('#btnRestore'); if(resBtn) resBtn.onclick=()=>{ const it=currentItem(); if(!it) return; closeViewer(); restoreTrashItem(it); };
   document.addEventListener('keydown',(e)=>{ if(!$('#viewer').classList.contains('open')) return; if(e.key==='Escape') closeViewer(); if(e.key==='ArrowLeft') navViewer(-1); if(e.key==='ArrowRight') navViewer(1); });
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('./sw.js'); }catch(e){} }
   // Filtro padrão: tudo (fotos + vídeos), sem álbum pré-selecionado, mais recentes primeiro.
