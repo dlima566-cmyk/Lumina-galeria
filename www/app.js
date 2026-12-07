@@ -1,4 +1,4 @@
-/* Lumina Galeria 2.0 — app offline, sem CDN.
+/* Lumina Galeria 2.1.1 — app offline, sem CDN.
    Fontes de mídia, nesta ordem:
    1) Plugin nativo LuminaMedia (MediaStore do Android) quando presente;
    2) Arquivos importados pelo seletor do sistema, persistidos em IndexedDB;
@@ -20,6 +20,10 @@ let viewerIndex = -1, zoom = 1, lastTap = 0;
 // Estado do acesso automático à galeria do sistema:
 let permState = 'unknown';   // 'granted' | 'limited' | 'denied' | 'unknown'
 let loadingMedia = false, mediaScanned = false, scanning = false, lastScanAt = 0;
+// Diagnóstico do último scan — exibido no app quando volta 0 itens, para
+// sabermos o que aconteceu no aparelho sem adivinhar.
+let lastScan = {total:0, images:0, videos:0, files:0, fallbackUsed:false, errors:[], pluginFound:false};
+let lastScanError = '';
 const thumbCache = new Map();
 const blobUrls = new Map();
 
@@ -39,23 +43,51 @@ async function idbAll(){ const d=await db(); return new Promise((res,rej)=>{ con
 async function idbDel(id){ const d=await db(); return new Promise((res,rej)=>{ const tx=d.transaction('media','readwrite'); tx.objectStore('media').delete(id); tx.oncomplete=res; tx.onerror=()=>rej(tx.error); }); }
 
 /* ---------- MediaStore nativo ---------- */
-/* Estado real da permissão (nunca assume concedida). */
+/* Estado real da permissão (nunca assume concedida).
+   Usa o método próprio getMediaPermissionState: o método checkPermissions
+   da classe base do Capacitor devolve outro formato (mapa alias→estado) e
+   não pode ser sobrescrito com segurança. Fallback interpreta esse formato. */
 async function getPermState(){
   const plugin = LuminaMedia();
   if(!plugin) return {state:'unknown', granted:false, limited:false, denied:false};
   try{
+    if(plugin.getMediaPermissionState){
+      const r = await plugin.getMediaPermissionState();
+      const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
+      return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
+    }
     if(plugin.checkPermissions){
       const r = await plugin.checkPermissions();
-      const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
-      return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
+      if(r && (r.state || r.granted !== undefined)){
+        const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
+        return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
+      }
+      // Formato da base do Capacitor: {mediaImages:"granted", mediaVideo:"granted", ...}
+      const vals = Object.values(r || {});
+      const granted = vals.length > 0 && vals.every(v=>String(v).toLowerCase()==='granted');
+      const denied = vals.some(v=>String(v).toLowerCase()==='denied');
+      return {state: granted ? 'granted' : (denied ? 'denied' : 'unknown'), granted, limited:false, denied};
     }
-    if(plugin.requestPermissions){
-      const r = await plugin.requestPermissions();
-      const state = r.state || (r.granted ? 'granted' : (r.limited ? 'limited' : 'denied'));
-      return {state, granted:!!r.granted, limited:!!r.limited, denied:!!r.denied};
-    }
-  }catch(e){}
+  }catch(e){ console.error('Lumina: getPermState falhou', e); }
   return {state:'unknown', granted:false, limited:false, denied:false};
+}
+/* Pede a permissão de mídia: método próprio primeiro, padrão do Capacitor depois. */
+async function requestMediaPerms(){
+  const plugin = LuminaMedia();
+  if(!plugin) return null;
+  try{
+    if(plugin.requestMediaPermissions) return await plugin.requestMediaPermissions();
+    if(plugin.requestPermissions) return await plugin.requestPermissions();
+  }catch(e){ console.error('Lumina: requestMediaPerms falhou', e); }
+  return null;
+}
+/* Linha de diagnóstico visível no app (hint e estado vazio). */
+function diagLine(){
+  const errs = (lastScan.errors && lastScan.errors.length) ? lastScan.errors.join(' | ') : 'nenhum';
+  return 'Permissão: ' + permState + ' • Plugin: ' + (lastScan.pluginFound ? 'ok' : 'ausente')
+    + ' • Scan: ' + lastScan.total + ' itens'
+    + (lastScan.fallbackUsed ? ' (fallback Files)' : '')
+    + ' • Erro: ' + (lastScanError || errs);
 }
 function updatePermBanner(){
   const banner = $('#permBanner'); if(!banner) return;
@@ -76,11 +108,22 @@ async function openAppSettings(){
    sempre reflete o aparelho — fotos novas e mudança de permissão. */
 async function scanDeviceMedia(){
   const plugin = LuminaMedia();
-  if(!plugin || !plugin.listMedia) return {ok:false, reason:'plugin ausente', total:0};
+  lastScan.pluginFound = !!plugin;
+  if(!plugin || !plugin.listMedia){ lastScanError = 'plugin ausente'; return {ok:false, reason:'plugin ausente', total:0}; }
   try{
     const r = await plugin.listMedia({limit: 2000});
     const list = r.items || r.media || r || [];
-    if(!Array.isArray(list)) return {ok:false, reason:'resposta inválida', total:0};
+    if(!Array.isArray(list)){ lastScanError = 'resposta inválida'; return {ok:false, reason:'resposta inválida', total:0}; }
+    lastScan = {
+      total: list.length,
+      images: Number(r.imagesCount) || list.filter(x=>x.type==='image' || String(x.mimeType||'').startsWith('image')).length,
+      videos: Number(r.videosCount) || list.filter(x=>x.type==='video' || String(x.mimeType||'').startsWith('video')).length,
+      files: Number(r.filesCount) || 0,
+      fallbackUsed: !!r.fallbackUsed,
+      errors: Array.isArray(r.errors) ? r.errors : [],
+      pluginFound: true
+    };
+    lastScanError = '';
     items = items.filter(x=>x.source!=='mediastore');
     let added = 0;
     for(const m of list){
@@ -91,7 +134,12 @@ async function scanDeviceMedia(){
       added++;
     }
     return {ok:true, added, total:list.length};
-  }catch(e){ return {ok:false, reason:String(e && e.message || e), total:0}; }
+  }catch(e){
+    const reason = String(e && e.message || e);
+    lastScanError = reason;
+    console.error('Lumina: scanDeviceMedia falhou', e);
+    return {ok:false, reason, total:0};
+  }
 }
 /* Fluxo automático: verifica a permissão real, pede sozinho se preciso,
    escaneia tudo e, se voltar 0 com permissão total, tenta de novo. */
@@ -104,8 +152,7 @@ async function ensurePermissionsAndScan(){
     let st = await getPermState();
     if(st.state !== 'granted'){
       // Pede automaticamente, sem o usuário ter que tocar em nada.
-      const plugin = LuminaMedia();
-      if(plugin && plugin.requestPermissions){ try{ await plugin.requestPermissions(); }catch(e){} }
+      await requestMediaPerms();
       st = await getPermState();
     }
     permState = st.state;
@@ -121,9 +168,11 @@ async function ensurePermissionsAndScan(){
     if(r.ok){
       hintEl.textContent = items.filter(x=>x.source==='mediastore').length
         ? 'Todas as fotos e vídeos do aparelho carregados automaticamente.'
-        : (permState==='granted' ? 'Nenhuma foto ou vídeo encontrado no aparelho.' : 'Mostrando só as mídias permitidas. Libere o acesso total para ver tudo automaticamente.');
+        : (permState==='granted' ? 'Nenhuma foto ou vídeo encontrado no aparelho. (' + diagLine() + ')' : 'Mostrando só as mídias permitidas. Libere o acesso total para ver tudo automaticamente. (' + diagLine() + ')');
     } else {
-      hintEl.textContent = 'Não foi possível ler a galeria do sistema ('+r.reason+').';
+      console.error('Lumina: scan falhou', r.reason, diagLine());
+      hintEl.textContent = 'Não foi possível ler a galeria do sistema ('+r.reason+'). ' + diagLine();
+      toast('Não foi possível ler a galeria: ' + r.reason);
     }
   } finally {
     scanning = false; loadingMedia = false;
@@ -250,7 +299,8 @@ function render(){
       const s=$('#btnEmptySettings'); if(s) s.onclick=()=>openAppSettings();
       const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
     } else {
-      grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Nenhuma foto ou vídeo encontrado</h2><p>Não há mídias no aparelho no momento. Suas mídias ficam no seu aparelho — nada é enviado para nenhum servidor.</p><button class="btn" id="btnEmptyImport">Importar arquivos</button></div>`;
+      grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Nenhuma foto ou vídeo encontrado</h2><p>Não há mídias no aparelho no momento. Suas mídias ficam no seu aparelho — nada é enviado para nenhum servidor.</p><p class="diag">${esc(diagLine())}</p><p><button class="btn primary" id="btnEmptyRetry">Tentar de novo</button> <button class="btn" id="btnEmptyImport">Importar arquivos</button></p></div>`;
+      const rt=$('#btnEmptyRetry'); if(rt) rt.onclick=()=>ensurePermissionsAndScan();
       const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
     }
   } else if(!list.length){
