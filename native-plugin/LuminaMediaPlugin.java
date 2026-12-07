@@ -14,8 +14,6 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
 
-import androidx.core.content.ContextCompat;
-
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -58,7 +56,9 @@ import java.io.OutputStream;
 public class LuminaMediaPlugin extends Plugin {
 
     private boolean hasPermission(String permission) {
-        return ContextCompat.checkSelfPermission(getContext(), permission)
+        // API do framework (sem androidx): evita depender de androidx.core
+        // no classpath de compilação do módulo :app.
+        return getContext().checkSelfPermission(permission)
                 == PackageManager.PERMISSION_GRANTED;
     }
 
