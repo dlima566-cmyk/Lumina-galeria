@@ -1,4 +1,4 @@
-/* Lumina Galeria 2.1.1 — app offline, sem CDN.
+/* Lumina Galeria 2.1.3 — app offline, sem CDN.
    Fontes de mídia, nesta ordem:
    1) Plugin nativo LuminaMedia (MediaStore do Android) quando presente;
    2) Arquivos importados pelo seletor do sistema, persistidos em IndexedDB;
@@ -35,6 +35,25 @@ let lastScan = {total:0, images:0, videos:0, files:0, fallbackUsed:false, errors
 let lastScanError = '';
 const thumbCache = new Map();
 const blobUrls = new Map();
+/* ---------- Desempenho (2.1.3) ----------
+   A grade não monta milhares de tiles de uma vez: renderiza em páginas
+   de ~80 e carrega mais ao rolar (rolagem infinita). O scan é progressivo:
+   os ~200 mais recentes primeiro, o resto em lotes em segundo plano, sem
+   reconstruir a grade. Miniaturas da grade são menores (240px, JPEG 65) e
+   carregam com no máximo 6 em paralelo. */
+const PAGE_SIZE = 80;
+const FIRST_BATCH_LIMIT = 200;
+const BG_BATCH_LIMIT = 400;
+const THUMB_WIDTH = 240;
+const THUMB_QUALITY = 65;
+const MAX_THUMB_CONCURRENCY = 6;
+const MAX_THUMB_CACHE = 400;
+let renderedIds = [];       // ids dos tiles já montados no DOM, em ordem
+let pageTarget = PAGE_SIZE; // quantos tiles o usuário já pediu (rolagem)
+let lastGroupLabel = '';
+let scanToken = 0;          // invalida lotes em segundo plano de scans antigos
+let backgroundScanning = false;
+let sentinelEl = null;
 
 function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; $('#toasts').appendChild(t); setTimeout(()=>t.remove(), 3800); }
 function saveFavs(){ localStorage.setItem('lumina:favs', JSON.stringify([...favs])); }
@@ -123,49 +142,74 @@ async function openAppSettings(){
   if(plugin && plugin.openSettings){ try{ await plugin.openSettings(); return; }catch(e){} }
   toast('Abra as configurações do app e permita o acesso a todas as fotos e vídeos.');
 }
-/* Lê o MediaStore e SUBSTITUI a lista do sistema (não soma): assim a grade
-   sempre reflete o aparelho — fotos novas e mudança de permissão. */
-async function scanDeviceMedia(){
+/* Lê o MediaStore em LOTES (limit/offset — o plugin aceita os dois).
+   offset 0 SUBSTITUI a lista do sistema; lotes seguintes SOMAM só o que
+   ainda não está na lista. Assim a grade sempre reflete o aparelho sem
+   precisar re-ler tudo a cada lote. */
+async function scanDeviceMedia(opts){
+  opts = opts || {};
+  const limit = opts.limit || 2000, offset = opts.offset || 0;
   const plugin = LuminaMedia();
   lastScan.pluginFound = !!plugin;
-  if(!plugin || !plugin.listMedia){ lastScanError = 'plugin ausente'; return {ok:false, reason:'plugin ausente', total:0}; }
+  if(!plugin || !plugin.listMedia){ lastScanError = 'plugin ausente'; return {ok:false, reason:'plugin ausente', total:0, hasMore:false, added:0}; }
   try{
-    const r = await plugin.listMedia({limit: 2000});
+    const r = await plugin.listMedia({limit, offset});
     const list = r.items || r.media || r || [];
-    if(!Array.isArray(list)){ lastScanError = 'resposta inválida'; return {ok:false, reason:'resposta inválida', total:0}; }
-    lastScan = {
-      total: list.length,
-      images: Number(r.imagesCount) || list.filter(x=>x.type==='image' || String(x.mimeType||'').startsWith('image')).length,
-      videos: Number(r.videosCount) || list.filter(x=>x.type==='video' || String(x.mimeType||'').startsWith('video')).length,
-      files: Number(r.filesCount) || 0,
-      fallbackUsed: !!r.fallbackUsed,
-      errors: Array.isArray(r.errors) ? r.errors : [],
-      pluginFound: true
-    };
-    lastScanError = '';
-    items = items.filter(x=>x.source!=='mediastore');
+    if(!Array.isArray(list)){ lastScanError = 'resposta inválida'; return {ok:false, reason:'resposta inválida', total:0, hasMore:false, added:0}; }
+    if(offset===0){
+      lastScanError = '';
+      items = items.filter(x=>x.source!=='mediastore');
+    }
     let added = 0;
     for(const m of list){
       const uri = m.uri || m.contentUri || '';
       const id = 'ms:' + (m.id || uri);
       // Itens na Lixeira não voltam para a grade no próximo scan.
       if(trash.some(t=>t.id===id || (uri && t.uri===uri))) continue;
+      // Lotes em segundo plano re-leem a janela: não duplica o que já veio.
+      if(items.some(x=>x.id===id)) continue;
       const type = (m.type || (String(m.mimeType||'').startsWith('video')?'video':'image'));
       items.push({id, name:m.name||m.displayName||('Mídia '+(added+1)), type, mime:m.mimeType||'', size:Number(m.size)||0, date:Number(m.dateTaken||m.dateAdded||m.dateModified||0)* (Number(m.dateTaken||0)>1e12?1:1000) || Date.now(), width:Number(m.width)||0, height:Number(m.height)||0, duration:Number(m.duration)||0, album:m.album||m.bucket||'Câmera', source:'mediastore', uri, path:m.path||''});
       added++;
     }
-    return {ok:true, added, total:list.length};
+    // Diagnóstico com a contagem REAL do que está carregado (não do lote).
+    const ms = items.filter(x=>x.source==='mediastore');
+    lastScan.total = ms.length;
+    lastScan.images = ms.filter(x=>x.type==='image').length;
+    lastScan.videos = ms.filter(x=>x.type==='video').length;
+    lastScan.files = Number(r.filesCount) || lastScan.files || 0;
+    lastScan.fallbackUsed = lastScan.fallbackUsed || !!r.fallbackUsed;
+    if(Array.isArray(r.errors)) lastScan.errors = [...new Set([...(lastScan.errors||[]), ...r.errors])];
+    lastScan.pluginFound = true;
+    return {ok:true, added, total:list.length, hasMore:!!r.hasMore};
   }catch(e){
     const reason = String(e && e.message || e);
     lastScanError = reason;
     console.error('Lumina: scanDeviceMedia falhou', e);
-    return {ok:false, reason, total:0};
+    return {ok:false, reason, total:0, hasMore:false, added:0};
+  }
+}
+/* Texto do hint conforme o scan: durante os lotes em segundo plano avisa
+   que os mais recentes já estão na tela e o resto está carregando. */
+function updateScanHint(done){
+  if(!mediaScanned) return;
+  const msCount = items.filter(x=>x.source==='mediastore').length;
+  if(msCount){
+    hintEl.textContent = (done || !backgroundScanning)
+      ? 'Todas as fotos e vídeos do aparelho carregados automaticamente.'
+      : 'Mostrando as mais recentes — carregando o restante em segundo plano…';
+  } else {
+    hintEl.textContent = permState==='granted'
+      ? 'Nenhuma foto ou vídeo encontrado no aparelho. (' + diagLine() + ')'
+      : 'Mostrando só as mídias permitidas. Libere o acesso total para ver tudo automaticamente. (' + diagLine() + ')';
   }
 }
 /* Fluxo automático: verifica a permissão real, pede sozinho se preciso,
-   escaneia tudo e, se voltar 0 com permissão total, tenta de novo. */
+   mostra os ~200 mais recentes IMEDIATAMENTE e completa o resto em lotes
+   em segundo plano, sem travar a tela nem reconstruir a grade. */
 async function ensurePermissionsAndScan(){
   if(!isNative() || scanning) return;
+  const token = ++scanToken;
   scanning = true; loadingMedia = true;
   hintEl.textContent = 'Carregando todas as fotos e vídeos do aparelho automaticamente…';
   render();
@@ -178,28 +222,59 @@ async function ensurePermissionsAndScan(){
     }
     permState = st.state;
     updatePermBanner();
-    let r = await scanDeviceMedia();
+    let r = await scanDeviceMedia({limit: FIRST_BATCH_LIMIT, offset: 0});
     if(r.ok && r.total===0 && permState==='granted'){
       // MediaStore pode demorar a responder na primeira abertura: tenta de novo.
       await new Promise(res=>setTimeout(res, 1500));
-      r = await scanDeviceMedia();
+      if(token !== scanToken) return;
+      r = await scanDeviceMedia({limit: FIRST_BATCH_LIMIT, offset: 0});
     }
     lastScanAt = Date.now();
     mediaScanned = true;
-    if(r.ok){
-      hintEl.textContent = items.filter(x=>x.source==='mediastore').length
-        ? 'Todas as fotos e vídeos do aparelho carregados automaticamente.'
-        : (permState==='granted' ? 'Nenhuma foto ou vídeo encontrado no aparelho. (' + diagLine() + ')' : 'Mostrando só as mídias permitidas. Libere o acesso total para ver tudo automaticamente. (' + diagLine() + ')');
-    } else {
+    // Primeira leva na tela imediatamente — o usuário já pode rolar e abrir fotos.
+    loadingMedia = false; scanning = false;
+    updatePermBanner();
+    render();
+    if(!r.ok){
       console.error('Lumina: scan falhou', r.reason, diagLine());
       hintEl.textContent = 'Não foi possível ler a galeria do sistema ('+r.reason+'). ' + diagLine();
       toast('Não foi possível ler a galeria: ' + r.reason);
+      return;
+    }
+    updateScanHint(false);
+    // Resto em segundo plano, em lotes: não reconstrói a grade, só completa.
+    if(r.hasMore){
+      backgroundScanning = true;
+      let offset = FIRST_BATCH_LIMIT;
+      while(token === scanToken){
+        const br = await scanDeviceMedia({limit: BG_BATCH_LIMIT, offset});
+        if(!br.ok || token !== scanToken) break;
+        onScanBatchAdded();
+        if(!br.hasMore) break;
+        offset += BG_BATCH_LIMIT;
+        await new Promise(res=>setTimeout(res, 0)); // cede a vez para a UI
+      }
+      backgroundScanning = false;
+      if(token === scanToken){ updateScanHint(true); render(); }
+    } else {
+      updateScanHint(true);
     }
   } finally {
-    scanning = false; loadingMedia = false;
+    scanning = false; loadingMedia = false; backgroundScanning = false;
     updatePermBanner();
-    render();
   }
+}
+/* Lote em segundo plano chegou: atualiza contagem/álbuns e completa a grade
+   até onde o usuário já rolou, SEM reconstruir os tiles que já estão na tela.
+   Só reconstrói tudo se o começo da lista mudou (ex.: outra ordenação). */
+function onScanBatchAdded(){
+  const list = visibleItems();
+  updateCounts(list);
+  renderAlbums();
+  const prefixOk = renderedIds.length===0 || renderedIds.every((id,i)=>list[i] && list[i].id===id);
+  if(prefixOk){ appendPage(list); }
+  else { render(); }
+  updateScanHint(false);
 }
 /* Re-escaneia quando o app volta ao primeiro plano (ex.: o usuário mudou
    a permissão nas Configurações ou tirou fotos novas). */
@@ -210,18 +285,48 @@ function onAppResume(){
   clearTimeout(resumeTimer);
   resumeTimer = setTimeout(()=>{ ensurePermissionsAndScan(); }, 300);
 }
-async function thumbFor(item){
-  if(item.blobUrl) return item.blobUrl;
-  if(item.source==='mediastore'){
-    if(thumbCache.has(item.id)) return thumbCache.get(item.id);
-    const plugin = LuminaMedia();
-    if(plugin && plugin.getThumbnail){
-      try{ const r = await plugin.getThumbnail({uri:item.uri, width:360}); if(r && r.base64){ const url='data:image/jpeg;base64,'+r.base64; thumbCache.set(item.id,url); return url; } }catch(e){}
-    }
-    // Fallback: tentar a própria URI de conteúdo no WebView
-    return item.uri || '';
+/* Miniatura da grade: JPEG pequeno (240px, qualidade 65) em base64.
+   Mantido o base64 — o WebView do Capacitor não carrega content:// de
+   forma confiável mesmo com a permissão concedida, e o base64 já era o
+   caminho que funcionava. O ganho vem do tamanho menor e da fila: no
+   máximo 6 miniaturas geradas ao mesmo tempo, em vez de uma rajada que
+   trava a ponte com o nativo. O cache em memória é limitado (400). */
+const thumbInflight = new Map();
+let thumbRunning = 0;
+const thumbWaiters = [];
+function pumpThumbs(){
+  while(thumbRunning < MAX_THUMB_CONCURRENCY && thumbWaiters.length){
+    const job = thumbWaiters.shift();
+    thumbRunning++;
+    (async()=>{
+      let src = '';
+      try{
+        const plugin = LuminaMedia();
+        if(plugin && plugin.getThumbnail){
+          const r = await plugin.getThumbnail({uri: job.item.uri, width: THUMB_WIDTH, quality: THUMB_QUALITY});
+          if(r && r.base64){
+            src = 'data:image/jpeg;base64,' + r.base64;
+            if(thumbCache.size >= MAX_THUMB_CACHE) thumbCache.delete(thumbCache.keys().next().value);
+            thumbCache.set(job.item.id, src);
+          }
+        }
+      }catch(e){}
+      if(!src) src = job.item.uri || '';
+      thumbInflight.delete(job.item.id);
+      thumbRunning--;
+      job.resolve(src);
+      pumpThumbs();
+    })();
   }
-  return '';
+}
+function thumbFor(item){
+  if(item.blobUrl) return Promise.resolve(item.blobUrl);
+  if(item.source!=='mediastore') return Promise.resolve('');
+  if(thumbCache.has(item.id)) return Promise.resolve(thumbCache.get(item.id));
+  if(thumbInflight.has(item.id)) return thumbInflight.get(item.id);
+  const p = new Promise((resolve)=>{ thumbWaiters.push({item, resolve}); pumpThumbs(); });
+  thumbInflight.set(item.id, p);
+  return p;
 }
 async function fullSrc(item){
   if(item.type==='video' && item.blobUrl) return item.blobUrl;
@@ -298,23 +403,96 @@ const io = new IntersectionObserver((entries)=>{
     thumbFor(item).then(src=>{
       if(!src) return;
       const holder=el.querySelector('.ph'); if(holder) holder.remove();
-      if(item.type==='video'){ const v=el.querySelector('video'); if(v && !v.src) v.src=src; }
-      else { const img=document.createElement('img'); img.loading='lazy'; img.alt=item.name; img.src=src; el.prepend(img); }
+      if(el.querySelector('img')) return;
+      // Vale para foto e vídeo: loadThumbnail gera imagem nos dois casos.
+      const img=document.createElement('img'); img.loading='lazy'; img.decoding='async'; img.alt=item.name; img.src=src; el.prepend(img);
     });
   }
 },{rootMargin:'400px'});
-function render(){
-  const list = visibleItems();
+/* Sentinela no fim da grade: ao chegar perto dela, carrega a próxima página. */
+const sentinelIO = new IntersectionObserver((entries)=>{
+  for(const en of entries){
+    if(!en.isIntersecting) return;
+    pageTarget += PAGE_SIZE;
+    appendPage();
+  }
+},{rootMargin:'600px'});
+function ensureSentinel(list){
+  if(renderedIds.length >= list.length){ removeSentinel(); return; }
+  if(!sentinelEl){
+    sentinelEl = document.createElement('div');
+    sentinelEl.className = 'sentinel';
+    sentinelEl.setAttribute('aria-hidden','true');
+    grid.appendChild(sentinelEl);
+    sentinelIO.observe(sentinelEl);
+  } else if(sentinelEl.parentNode !== grid){
+    grid.appendChild(sentinelEl);
+  }
+}
+function removeSentinel(){
+  if(!sentinelEl) return;
+  sentinelIO.unobserve(sentinelEl);
+  sentinelEl.remove();
+  sentinelEl = null;
+}
+function updateCounts(list){
+  list = list || visibleItems();
   countEl.textContent = list.length + (list.length===1?' item':' itens') + ' • ' + items.filter(x=>x.type==='image').length + ' fotos • ' + items.filter(x=>x.type==='video').length + ' vídeos';
-  // álbuns
+}
+function renderAlbums(){
   const sysAlbums = [...new Set(items.map(x=>x.album||'Outros'))].sort();
   let html = `<button class="chip ${albumFilter==='all'?'active':''}" data-album="all">Todos <small>${items.length}</small></button>`;
   for(const a of sysAlbums) html += `<button class="chip ${albumFilter==='sys:'+a?'active':''}" data-album="sys:${esc(a)}">${esc(a)} <small>${items.filter(x=>x.album===a).length}</small></button>`;
   for(const a of albums) html += `<button class="chip ${albumFilter===a.id?'active':''}" data-album="${esc(a.id)}">📁 ${esc(a.name)} <small>${a.itemIds.length}</small></button>`;
   albumsEl.innerHTML = html;
-  albumsEl.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{ albumFilter=c.dataset.album; render(); });
+  albumsEl.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{ albumFilter=c.dataset.album; pageTarget=PAGE_SIZE; render(); });
+}
+/* Cria um tile da grade (sem montar a grade inteira). */
+function makeTile(it, idx){
+  const btn=document.createElement('button');
+  btn.className='tile'+(selected.has(it.id)?' selected':''); btn.dataset.id=it.id;
+  btn.setAttribute('aria-label', it.name);
+  btn.innerHTML = `<span class="ph">${it.type==='video'?'🎬':'🖼️'}</span>` +
+    (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
+    `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
+  btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(idx); } };
+  // Toque longo (~500ms) entra no modo de seleção — sem botão "Selecionar" no topo.
+  let lpTimer=null, lpFired=false;
+  btn.addEventListener('pointerdown',()=>{ lpFired=false; clearTimeout(lpTimer); lpTimer=setTimeout(()=>{ lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },500); });
+  btn.addEventListener('pointerup',()=>clearTimeout(lpTimer));
+  btn.addEventListener('pointerleave',()=>clearTimeout(lpTimer));
+  btn.addEventListener('pointercancel',()=>clearTimeout(lpTimer));
+  btn.addEventListener('contextmenu',(e)=>{ e.preventDefault(); });
+  return btn;
+}
+/* Monta só a próxima página de tiles (até pageTarget), sem reconstruir
+   os tiles que já estão na tela. O agrupamento por data continua por lote. */
+function appendPage(list){
+  list = list || visibleItems();
+  const target = Math.min(list.length, pageTarget);
+  if(renderedIds.length >= target){ ensureSentinel(list); return; }
+  if(sentinelEl) sentinelEl.remove(); // volta para o fim depois dos tiles novos
+  const groupByDate = sortKey==='date-desc' || sortKey==='date-asc';
+  for(let i=renderedIds.length; i<target; i++){
+    const it=list[i];
+    if(groupByDate){
+      const label=dateLabel(it.date);
+      if(label!==lastGroupLabel){ lastGroupLabel=label; const h=document.createElement('div'); h.className='group-head'; h.textContent=label; grid.appendChild(h); }
+    }
+    const btn=makeTile(it, i);
+    grid.appendChild(btn); io.observe(btn);
+    renderedIds.push(it.id);
+  }
+  ensureSentinel(list);
+}
+function render(){
+  const list = visibleItems();
+  updateCounts(list);
+  renderAlbums();
   // grade
   grid.innerHTML='';
+  renderedIds=[]; lastGroupLabel='';
+  removeSentinel();
   if(!items.length){
     if(loadingMedia){
       grid.innerHTML = `<div class="empty"><div class="big">🖼️</div><h2>Carregando todas as fotos e vídeos…</h2><p>Buscando as mídias do aparelho automaticamente — não precisa selecionar nada.</p></div>`;
@@ -330,32 +508,18 @@ function render(){
     }
   } else if(!list.length){
     grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>Ajuste a busca, o filtro ou o álbum selecionado.</p></div>`;
-  }
-  // Grade agrupada por data quando a ordenação é por data.
-  const groupByDate = sortKey==='date-desc' || sortKey==='date-asc';
-  let lastLabel='';
-  for(const it of list){
-    if(groupByDate){
-      const label=dateLabel(it.date);
-      if(label!==lastLabel){ lastLabel=label; const h=document.createElement('div'); h.className='group-head'; h.textContent=label; grid.appendChild(h); }
-    }
-    const btn=document.createElement('button');
-    btn.className='tile'+(selected.has(it.id)?' selected':''); btn.dataset.id=it.id;
-    btn.setAttribute('aria-label', it.name);
-    btn.innerHTML = `<span class="ph">${it.type==='video'?'🎬':'🖼️'}</span>` +
-      (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
-      `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
-    btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(list.indexOf(it)); } };
-    // Toque longo (~500ms) entra no modo de seleção — sem botão "Selecionar" no topo.
-    let lpTimer=null, lpFired=false;
-    btn.addEventListener('pointerdown',()=>{ lpFired=false; clearTimeout(lpTimer); lpTimer=setTimeout(()=>{ lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },500); });
-    btn.addEventListener('pointerup',()=>clearTimeout(lpTimer));
-    btn.addEventListener('pointerleave',()=>clearTimeout(lpTimer));
-    btn.addEventListener('pointercancel',()=>clearTimeout(lpTimer));
-    btn.addEventListener('contextmenu',(e)=>{ e.preventDefault(); });
-    grid.appendChild(btn); io.observe(btn);
+  } else {
+    appendPage(list);
   }
   updateSelectBar();
+}
+/* Atualiza SÓ o tile afetado (seleção/favorito) — sem reconstruir a grade. */
+function updateTileState(id){
+  const btn = grid.querySelector('[data-id="'+id+'"]');
+  if(!btn) return;
+  btn.classList.toggle('selected', selected.has(id));
+  const favEl = btn.querySelector('.fav');
+  if(favEl) favEl.style.display = favs.has(id) ? 'flex' : 'none';
 }
 function updateSelectBar(){
   const bar=$('#selectBar');
@@ -363,7 +527,7 @@ function updateSelectBar(){
   else bar.classList.remove('show');
   const bs=$('#btnSelect'); if(bs) bs.textContent = selecting ? 'Concluir' : 'Selecionar';
 }
-function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); render(); }
+function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); updateTileState(id); updateSelectBar(); }
 
 /* ---------- Visualizador ---------- */
 function openViewer(idx){
@@ -581,17 +745,17 @@ async function init(){
   // Atualizar não precisa de botão (o app reescaneia sozinho ao abrir e ao
   // voltar ao primeiro plano); Selecionar é pelo toque longo na grade.
   const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
-  const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; render(); };
+  const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; pageTarget=PAGE_SIZE; render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
   const trashBtn=$('#btnTrash'); if(trashBtn) trashBtn.onclick=openTrash;
   const closeTrash=$('#btnCloseTrash'); if(closeTrash) closeTrash.onclick=()=>{ const m=$('#trashModal'); if(m) m.classList.remove('open'); };
   const trashModal=$('#trashModal'); if(trashModal) trashModal.onclick=(e)=>{ if(e.target.id==='trashModal') e.target.classList.remove('open'); };
   const emptyBtn=$('#btnEmptyTrash'); if(emptyBtn) emptyBtn.onclick=()=>emptyTrash();
   $('#btnShareSel').onclick=()=>shareItems(items.filter(x=>selected.has(x.id)));
-  $('#btnFavSel').onclick=()=>{ selected.forEach(id=>favs.has(id)?favs.delete(id):favs.add(id)); saveFavs(); selected.clear(); selecting=false; render(); toast('Favoritos atualizados.'); };
+  $('#btnFavSel').onclick=()=>{ const ids=[...selected]; ids.forEach(id=>favs.has(id)?favs.delete(id):favs.add(id)); saveFavs(); selected.clear(); selecting=false; if(filter==='fav') render(); else ids.forEach(updateTileState); updateSelectBar(); toast('Favoritos atualizados.'); };
   $('#btnDelSel').onclick=()=>deleteItems(items.filter(x=>selected.has(x.id)));
-  $('#search').oninput=(e)=>{ query=e.target.value; render(); };
-  $('#sort').onchange=(e)=>{ sortKey=e.target.value; render(); };
+  $('#search').oninput=(e)=>{ query=e.target.value; pageTarget=PAGE_SIZE; render(); };
+  $('#sort').onchange=(e)=>{ sortKey=e.target.value; pageTarget=PAGE_SIZE; render(); };
   $('#btnAlbum').onclick=()=>{ $('#albumModal').classList.add('open'); $('#albumName').focus(); };
   $('#btnCancelAlbum').onclick=()=>$('#albumModal').classList.remove('open');
   $('#btnSaveAlbum').onclick=()=>{ const name=$('#albumName').value.trim(); if(!name){ toast('Digite um nome para o álbum.'); return; } albums.push({id:'al:'+Date.now(), name, itemIds:[...selected]}); saveAlbums(); $('#albumName').value=''; $('#albumModal').classList.remove('open'); selected.clear(); selecting=false; render(); toast('Álbum "'+name+'" criado.'); };
@@ -606,7 +770,7 @@ async function init(){
   const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._applyZoom) st._applyZoom(); };
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
   const slidesBtn=$('#btnSlides'); if(slidesBtn) slidesBtn.onclick=()=>toggleSlideshow();
-  $('#btnFav').onclick=()=>{ const it=currentItem(); if(!it) return; favs.has(it.id)?favs.delete(it.id):favs.add(it.id); saveFavs(); showViewerItem(); render(); };
+  $('#btnFav').onclick=()=>{ const it=currentItem(); if(!it) return; favs.has(it.id)?favs.delete(it.id):favs.add(it.id); saveFavs(); showViewerItem(); if(filter==='fav') render(); else updateTileState(it.id); };
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
