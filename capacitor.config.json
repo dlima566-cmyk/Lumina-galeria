@@ -1,5 +1,1 @@
-{
-  "appId": "com.lumina.galeria",
-  "appName": "Lumina Galeria",
-  "webDir": "www"
-}
+{"android":{"allowMixedContent":true},"appId":"com.lumina.galeria","appName":"Lumina Galeria","backgroundColor":"#090B10","server":{"androidScheme":"https"},"webDir":"www"}
