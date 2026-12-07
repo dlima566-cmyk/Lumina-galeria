@@ -14,9 +14,18 @@ const SharePlugin = () => (window.Capacitor && window.Capacitor.Plugins && windo
 let items = [];            // {id,name,type,mime,size,date,width,height,duration,album,source,uri,path,blobUrl}
 let favs = new Set(JSON.parse(localStorage.getItem('lumina:favs') || '[]'));
 let albums = JSON.parse(localStorage.getItem('lumina:albums') || '[]'); // {id,name,itemIds:[]}
+// Lixeira: itens excluídos ficam 30 dias, podendo ser restaurados.
+// {id,name,type,mime,size,date,width,height,duration,album,source,uri,path,deletedAt}
+let trash = JSON.parse(localStorage.getItem('lumina:trash') || '[]');
+const TRASH_DAYS = 30;
+function saveTrash(){ localStorage.setItem('lumina:trash', JSON.stringify(trash)); }
+function trashHas(it){ return trash.some(t=>t.id===it.id || (it.uri && t.uri && t.uri===it.uri)); }
+// Ocultos: ids fora da grade, sem apagar nada (volta pelo filtro "Ocultos").
+let hidden = new Set(JSON.parse(localStorage.getItem('lumina:hidden') || '[]'));
+function saveHidden(){ localStorage.setItem('lumina:hidden', JSON.stringify([...hidden])); }
 let filter = 'all', albumFilter = 'all', query = '', sortKey = 'date-desc';
 let selecting = false, selected = new Set();
-let viewerIndex = -1, zoom = 1, lastTap = 0;
+let viewerIndex = -1, zoom = 1, panX = 0, panY = 0, rot = 0, lastTap = 0, slideTimer = null;
 // Estado do acesso automático à galeria do sistema:
 let permState = 'unknown';   // 'granted' | 'limited' | 'denied' | 'unknown'
 let loadingMedia = false, mediaScanned = false, scanning = false, lastScanAt = 0;
@@ -33,6 +42,16 @@ function saveAlbums(){ localStorage.setItem('lumina:albums', JSON.stringify(albu
 function fmtSize(b){ if(!b && b!==0) return '—'; if(b<1024) return b+' B'; if(b<1048576) return (b/1024).toFixed(1)+' KB'; if(b<1073741824) return (b/1048576).toFixed(1)+' MB'; return (b/1073741824).toFixed(2)+' GB'; }
 function fmtDate(ms){ if(!ms) return '—'; return new Date(ms).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
 function fmtDur(s){ if(!s && s!==0) return ''; s=Math.round(s); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+/* Rótulo de data para agrupar a grade: Hoje / Ontem / Novembro de 2026… */
+function dateLabel(ms){
+  const d=new Date(ms||Date.now()), now=new Date();
+  const start=x=>{ const t=new Date(x); t.setHours(0,0,0,0); return t.getTime(); };
+  const diff=Math.round((start(now)-start(d))/86400000);
+  if(diff===0) return 'Hoje';
+  if(diff===1) return 'Ontem';
+  const s=d.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
+  return s.charAt(0).toUpperCase()+s.slice(1);
+}
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 /* ---------- IndexedDB: arquivos importados ---------- */
@@ -129,6 +148,8 @@ async function scanDeviceMedia(){
     for(const m of list){
       const uri = m.uri || m.contentUri || '';
       const id = 'ms:' + (m.id || uri);
+      // Itens na Lixeira não voltam para a grade no próximo scan.
+      if(trash.some(t=>t.id===id || (uri && t.uri===uri))) continue;
       const type = (m.type || (String(m.mimeType||'').startsWith('video')?'video':'image'));
       items.push({id, name:m.name||m.displayName||('Mídia '+(added+1)), type, mime:m.mimeType||'', size:Number(m.size)||0, date:Number(m.dateTaken||m.dateAdded||m.dateModified||0)* (Number(m.dateTaken||0)>1e12?1:1000) || Date.now(), width:Number(m.width)||0, height:Number(m.height)||0, duration:Number(m.duration)||0, album:m.album||m.bucket||'Câmera', source:'mediastore', uri, path:m.path||''});
       added++;
@@ -240,6 +261,7 @@ async function loadImported(){
   try{
     const recs = await idbAll();
     for(const r of recs){
+      if(r.trashed) continue; // importado na Lixeira: não volta para a grade
       if(items.some(x=>x.id===r.id)) continue;
       const url = URL.createObjectURL(r.blob); blobUrls.set(r.id,url);
       items.push({id:r.id,name:r.name,type:r.type,mime:r.mime,size:r.size,date:r.date,width:r.width||0,height:r.height||0,duration:r.duration||0,album:r.album||'Importados',source:'imported',uri:'',path:'',blobUrl:url});
@@ -250,6 +272,9 @@ async function loadImported(){
 /* ---------- Filtragem / ordenação / render ---------- */
 function visibleItems(){
   let list = items.slice();
+  // Ocultos ficam fora da grade; só aparecem com o filtro "Ocultos".
+  if(filter==='hidden') list=list.filter(x=>hidden.has(x.id));
+  else list=list.filter(x=>!hidden.has(x.id));
   if(filter==='image') list=list.filter(x=>x.type==='image');
   if(filter==='video') list=list.filter(x=>x.type==='video');
   if(filter==='fav') list=list.filter(x=>favs.has(x.id));
@@ -306,14 +331,28 @@ function render(){
   } else if(!list.length){
     grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>Ajuste a busca, o filtro ou o álbum selecionado.</p></div>`;
   }
+  // Grade agrupada por data quando a ordenação é por data.
+  const groupByDate = sortKey==='date-desc' || sortKey==='date-asc';
+  let lastLabel='';
   for(const it of list){
+    if(groupByDate){
+      const label=dateLabel(it.date);
+      if(label!==lastLabel){ lastLabel=label; const h=document.createElement('div'); h.className='group-head'; h.textContent=label; grid.appendChild(h); }
+    }
     const btn=document.createElement('button');
     btn.className='tile'+(selected.has(it.id)?' selected':''); btn.dataset.id=it.id;
     btn.setAttribute('aria-label', it.name);
     btn.innerHTML = `<span class="ph">${it.type==='video'?'🎬':'🖼️'}</span>` +
       (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
       `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
-    btn.onclick=()=>{ if(selecting){ toggleSelect(it.id); } else { openViewer(list.indexOf(it)); } };
+    btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(list.indexOf(it)); } };
+    // Toque longo (~500ms) entra no modo de seleção — sem botão "Selecionar" no topo.
+    let lpTimer=null, lpFired=false;
+    btn.addEventListener('pointerdown',()=>{ lpFired=false; clearTimeout(lpTimer); lpTimer=setTimeout(()=>{ lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },500); });
+    btn.addEventListener('pointerup',()=>clearTimeout(lpTimer));
+    btn.addEventListener('pointerleave',()=>clearTimeout(lpTimer));
+    btn.addEventListener('pointercancel',()=>clearTimeout(lpTimer));
+    btn.addEventListener('contextmenu',(e)=>{ e.preventDefault(); });
     grid.appendChild(btn); io.observe(btn);
   }
   updateSelectBar();
@@ -322,14 +361,14 @@ function updateSelectBar(){
   const bar=$('#selectBar');
   if(selecting && selected.size){ bar.classList.add('show'); $('#selCount').textContent = selected.size+' selecionado(s)'; }
   else bar.classList.remove('show');
-  $('#btnSelect').textContent = selecting ? 'Concluir' : 'Selecionar';
+  const bs=$('#btnSelect'); if(bs) bs.textContent = selecting ? 'Concluir' : 'Selecionar';
 }
 function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); render(); }
 
 /* ---------- Visualizador ---------- */
 function openViewer(idx){
   const list=visibleItems(); if(!list.length) return;
-  viewerIndex=idx; zoom=1; showViewerItem(list);
+  viewerIndex=idx; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list);
   $('#viewer').classList.add('open'); document.body.style.overflow='hidden';
 }
 function showViewerItem(list){
@@ -337,9 +376,31 @@ function showViewerItem(list){
   const it=list[viewerIndex]; if(!it) return;
   $('#viewerTitle').textContent = it.name + ' • ' + fmtDate(it.date);
   $('#btnFav').textContent = favs.has(it.id) ? '★ Favorito' : '☆ Favorito';
+  const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.textContent = hidden.has(it.id) ? '👁 Mostrar' : '🙈 Ocultar';
   const stage=$('#stage'); stage.innerHTML='';
-  const applyZoom=()=>{ const el=stage.firstChild; if(el) el.style.transform=`scale(${zoom})`; };
+  zoom=1; panX=0; panY=0; rot=0;
+  const applyZoom=()=>{
+    const el=stage.firstChild; if(!el || !el.style) return;
+    el.style.transform=`translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rot}deg)`;
+  };
   stage._applyZoom=applyZoom;
+  const clampPan=()=>{
+    const r=stage.getBoundingClientRect();
+    const maxX=Math.max(0,(r.width*(zoom-1))/2+80), maxY=Math.max(0,(r.height*(zoom-1))/2+80);
+    panX=Math.max(-maxX,Math.min(maxX,panX)); panY=Math.max(-maxY,Math.min(maxY,panY));
+  };
+  /* Zoom 1x–5x, centrado no ponto tocado (pinça/toque duplo) ou no centro (botões/roda). */
+  const setZoom=(z,cx,cy)=>{
+    zoom=Math.min(5,Math.max(1,z));
+    if(zoom===1){ panX=0; panY=0; }
+    const el=stage.firstChild;
+    if(el && el.style){
+      if(cx!=null && cy!=null){ const r=el.getBoundingClientRect(); el.style.transformOrigin=((cx-r.left)/r.width*100)+'% '+((cy-r.top)/r.height*100)+'%'; }
+      else el.style.transformOrigin='50% 50%';
+    }
+    clampPan(); applyZoom();
+  };
+  stage._setZoom=setZoom;
   fullSrc(it).then(src=>{
     if(it.type==='video'){
       const v=document.createElement('video'); v.controls=true; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
@@ -351,21 +412,71 @@ function showViewerItem(list){
     }
     applyZoom();
   });
-  // gestos: deslizar e pinça
-  let sx=0, sy=0, pinch=0;
-  stage.ontouchstart=(e)=>{ if(e.touches.length===1){ sx=e.touches[0].clientX; sy=e.touches[0].clientY; } if(e.touches.length===2){ pinch=Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY); } };
-  stage.ontouchmove=(e)=>{ if(e.touches.length===2 && pinch){ const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY); zoom=Math.min(4,Math.max(1, zoom*d/pinch)); pinch=d; applyZoom(); } };
+  // Gestos: pinça amplia/reduz (com pan), 1 dedo arrasta quando ampliado e
+  // desliza para trocar de foto quando em 1x; toque duplo alterna 1x <-> 2.5x.
+  let sx=0, sy=0, lx=0, ly=0, pinchD=0, pinchMid=null, pinchZoom=1, moved=0, panning=false, pinched=false;
+  stage.ontouchstart=(e)=>{
+    const t=e.touches;
+    if(t.length===1){ sx=t[0].clientX; sy=t[0].clientY; lx=sx; ly=sy; moved=0; panning = zoom>1; }
+    if(t.length===2){
+      pinchD=Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
+      pinchMid={x:(t[0].clientX+t[1].clientX)/2, y:(t[0].clientY+t[1].clientY)/2};
+      pinchZoom=zoom; panning=false;
+    }
+  };
+  stage.ontouchmove=(e)=>{
+    const t=e.touches;
+    if(t.length===2 && pinchD){
+      e.preventDefault();
+      const d=Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
+      const mid={x:(t[0].clientX+t[1].clientX)/2, y:(t[0].clientY+t[1].clientY)/2};
+      panX += mid.x-pinchMid.x; panY += mid.y-pinchMid.y; pinchMid=mid;
+      pinched=true; moved=1;
+      setZoom(pinchZoom*d/pinchD, mid.x, mid.y);
+    } else if(t.length===1){
+      const dx=t[0].clientX-lx, dy=t[0].clientY-ly; lx=t[0].clientX; ly=t[0].clientY;
+      moved=Math.max(moved, Math.abs(t[0].clientX-sx)+Math.abs(t[0].clientY-sy));
+      if(panning){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
+    }
+  };
   stage.ontouchend=(e)=>{
-    if(e.changedTouches.length===1 && pinch===0){
-      const dx=e.changedTouches[0].clientX-sx, dy=e.changedTouches[0].clientY-sy;
+    if(e.touches.length===1){ // saiu um dedo da pinça; o outro continua
+      pinchD=0; const t=e.touches[0]; sx=t.clientX; sy=t.clientY; lx=sx; ly=sy; moved=0; panning=zoom>1; return;
+    }
+    if(e.touches.length>0) return;
+    if(pinched){ pinched=false; pinchD=0; panning=false; return; }
+    const t=e.changedTouches[0]; if(!t) { pinchD=0; panning=false; return; }
+    if(moved<12){
+      // Toque simples: toque duplo alterna 1x <-> 2.5x, centrado no ponto.
+      const now=Date.now();
+      if(now-lastTap<300){ if(zoom>1) setZoom(1); else setZoom(2.5, t.clientX, t.clientY); lastTap=0; }
+      else lastTap=now;
+    } else if(zoom===1){
+      const dx=t.clientX-sx, dy=t.clientY-sy;
       if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)){ navViewer(dx<0?1:-1); }
     }
-    pinch=0;
-    const now=Date.now(); if(now-lastTap<300){ zoom = zoom>1?1:2; applyZoom(); } lastTap=now;
+    pinchD=0; panning=false;
   };
+  // Roda do mouse (navegador/desktop): zoom centrado no cursor.
+  stage.onwheel=(e)=>{ e.preventDefault(); setZoom(zoom*(e.deltaY<0?1.15:0.87), e.clientX, e.clientY); };
 }
-function navViewer(dir){ const list=visibleItems(); viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; showViewerItem(list); }
-function closeViewer(){ $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); }
+function navViewer(dir){ const list=visibleItems(); viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list); }
+function closeViewer(){ stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); }
+/* ---------- Apresentação de slides ---------- */
+function stopSlideshow(){ if(slideTimer){ clearInterval(slideTimer); slideTimer=null; } const b=$('#btnSlides'); if(b) b.textContent='▶ Slides'; }
+function toggleSlideshow(){
+  const b=$('#btnSlides');
+  if(slideTimer){ stopSlideshow(); return; }
+  slideTimer=setInterval(()=>{ if(!$('#viewer').classList.contains('open')){ stopSlideshow(); return; } navViewer(1); },3000);
+  if(b) b.textContent='⏸ Slides';
+}
+/* Ocultar/mostrar na grade (só a exibição — o arquivo continua no aparelho). */
+function toggleHideCurrent(){
+  const it=currentItem(); if(!it) return;
+  if(hidden.has(it.id)){ hidden.delete(it.id); toast('Mostrando "'+it.name+'" na grade novamente.'); }
+  else { hidden.add(it.id); toast('"'+it.name+'" ocultado. Veja em Filtro → Ocultos.'); }
+  saveHidden(); closeViewer(); render();
+}
 function currentItem(){ return visibleItems()[viewerIndex]; }
 
 /* ---------- Ações ---------- */
@@ -387,20 +498,76 @@ async function shareItems(list){
     const it=list[0]; const src=await fullSrc(it); const a=document.createElement('a'); a.href=src; a.download=it.name; a.click(); toast('Compartilhamento do sistema indisponível — arquivo baixado.');
   }catch(e){ if(String(e).includes('Abort')) return; toast('Não foi possível compartilhar: '+String(e.message||e)); }
 }
+/* Excluir move para a Lixeira (30 dias, com restauração) — não apaga de vez. */
 async function deleteItems(list){
   if(!list.length) return;
-  if(!confirm('Excluir '+list.length+' item(ns)? Esta ação não pode ser desfeita.')) return;
-  const plugin=LuminaMedia();
+  if(!confirm('Mover '+list.length+' item(ns) para a Lixeira? Dá para restaurar em até 30 dias.')) return;
   for(const it of list){
-    if(it.source==='mediastore' && plugin && plugin.deleteMedia){
-      try{ const r=await plugin.deleteMedia({uri:it.uri}); if(r && r.needsConfirmation){ toast('O Android pediu confirmação para excluir "'+it.name+'". Confirme no sistema e atualize a galeria.'); continue; } }catch(e){ toast('Não foi possível excluir "'+it.name+'" no sistema: '+(e.message||e)); continue; }
+    if(!trashHas(it)) trash.push({id:it.id,name:it.name,type:it.type,mime:it.mime,size:it.size,date:it.date,width:it.width,height:it.height,duration:it.duration,album:it.album,source:it.source,uri:it.uri,path:it.path||'',deletedAt:Date.now()});
+    if(it.source==='imported'){
+      // Importado: mantém o arquivo no IndexedDB marcado como na Lixeira,
+      // para poder restaurar depois.
+      try{ const recs=await idbAll(); const rec=recs.find(r=>r.id===it.id); if(rec){ rec.trashed=true; await idbPut(rec); } }catch(e){}
+      if(blobUrls.has(it.id)){ URL.revokeObjectURL(blobUrls.get(it.id)); blobUrls.delete(it.id); }
     }
-    if(it.source==='imported'){ try{ await idbDel(it.id); }catch(e){} if(blobUrls.has(it.id)){ URL.revokeObjectURL(blobUrls.get(it.id)); blobUrls.delete(it.id); } }
     items=items.filter(x=>x.id!==it.id); favs.delete(it.id);
     albums.forEach(a=>a.itemIds=a.itemIds.filter(id=>id!==it.id));
   }
-  saveFavs(); saveAlbums(); selected.clear(); selecting=false; closeViewer(); render(); toast('Excluído(s).');
+  saveTrash(); saveFavs(); saveAlbums(); selected.clear(); selecting=false; closeViewer(); render(); toast('Movido para a Lixeira.');
 }
+
+/* ---------- Lixeira (30 dias) ---------- */
+function trashDaysLeft(t){ return Math.max(0, TRASH_DAYS - Math.floor((Date.now()-t.deletedAt)/(24*3600*1000))); }
+/* Apaga de verdade do aparelho (MediaStore) ou do IndexedDB (importado). */
+async function deletePermanently(entry){
+  const plugin=LuminaMedia();
+  if(entry.source==='mediastore' && plugin && plugin.deleteMedia){
+    try{ const r=await plugin.deleteMedia({uri:entry.uri}); if(r && r.needsConfirmation){ toast('O Android pediu confirmação para excluir "'+entry.name+'" de vez. Confirme no sistema.'); return false; } }catch(e){ toast('Não foi possível excluir "'+entry.name+'" no sistema: '+(e.message||e)); return false; }
+  }
+  if(entry.source==='imported'){ try{ await idbDel(entry.id); }catch(e){} if(blobUrls.has(entry.id)){ URL.revokeObjectURL(blobUrls.get(entry.id)); blobUrls.delete(entry.id); } }
+  trash = trash.filter(t=>t.id!==entry.id);
+  saveTrash();
+  return true;
+}
+/* Na abertura, apaga de vez o que passou de 30 dias na Lixeira. */
+async function purgeExpiredTrash(){
+  const limit=TRASH_DAYS*24*3600*1000, now=Date.now();
+  const expired = trash.filter(t=>now - t.deletedAt > limit);
+  if(!expired.length) return;
+  for(const t of [...expired]){ await deletePermanently(t); }
+}
+async function restoreTrashItem(entry){
+  trash = trash.filter(t=>t.id!==entry.id); saveTrash();
+  if(entry.source==='imported'){
+    try{ const recs=await idbAll(); const rec=recs.find(r=>r.id===entry.id); if(rec){ rec.trashed=false; await idbPut(rec); } }catch(e){}
+    await loadImported();
+  }
+  render(); renderTrashList();
+  if(entry.source==='mediastore') await ensurePermissionsAndScan();
+  toast('"'+entry.name+'" restaurado.');
+}
+async function emptyTrash(){
+  if(!trash.length) return;
+  if(!confirm('Esvaziar a Lixeira? Os '+trash.length+' item(ns) serão excluídos de vez.')) return;
+  for(const t of [...trash]){ await deletePermanently(t); }
+  renderTrashList(); render();
+  toast('Lixeira esvaziada.');
+}
+function renderTrashList(){
+  const el=$('#trashList'); if(!el) return;
+  const cnt=$('#trashCount'); if(cnt) cnt.textContent = trash.length ? trash.length+' item(ns) — excluídos de vez após 30 dias.' : 'A Lixeira está vazia.';
+  el.innerHTML='';
+  if(!trash.length) return;
+  for(const t of [...trash].sort((a,b)=>b.deletedAt-a.deletedAt)){
+    const row=document.createElement('div'); row.className='trash-row';
+    row.innerHTML=`<span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span><span class="t-info"><strong>${esc(t.name)}</strong><small>Excluído em ${fmtDate(t.deletedAt)} • ${trashDaysLeft(t)} dia(s) restante(s)</small></span>`;
+    const rb=document.createElement('button'); rb.className='btn'; rb.textContent='Restaurar'; rb.onclick=()=>restoreTrashItem(t);
+    const db=document.createElement('button'); db.className='btn danger'; db.textContent='Excluir de vez'; db.onclick=async()=>{ if(!confirm('Excluir "'+t.name+'" definitivamente?')) return; await deletePermanently(t); renderTrashList(); render(); };
+    row.appendChild(rb); row.appendChild(db);
+    el.appendChild(row);
+  }
+}
+function openTrash(){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); }
 function showDetails(it){
   if(!it) return;
   const rows=[['Nome',it.name],['Tipo',it.type==='video'?'Vídeo':'Foto'],['Álbum',it.album||'—'],['Data',fmtDate(it.date)],['Tamanho',fmtSize(it.size)],['Resolução',it.width&&it.height?it.width+' × '+it.height+' px':'—'],['Duração',it.duration?fmtDur(it.duration):'—'],['Origem',it.source==='mediastore'?'Galeria do sistema':it.source==='imported'?'Importado':'—'],['Formato',it.mime||'—']];
@@ -410,21 +577,21 @@ function showDetails(it){
 
 /* ---------- Inicialização ---------- */
 async function init(){
-  $('#btnImport').onclick=()=>$('#fileInput').click();
-  $('#fileInput').onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
-  $('#btnRefresh').onclick=async()=>{
-    hintEl.textContent='Atualizando galeria do sistema…';
-    await ensurePermissionsAndScan();
-    if(mediaScanned) toast('Galeria atualizada.');
-  };
-  $('#btnSelect').onclick=()=>{ selecting=!selecting; if(!selecting) selected.clear(); render(); };
+  // Importar continua só pelo botão "Importar arquivos" do estado vazio;
+  // Atualizar não precisa de botão (o app reescaneia sozinho ao abrir e ao
+  // voltar ao primeiro plano); Selecionar é pelo toque longo na grade.
+  const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
+  const filterSel=$('#filter'); if(filterSel) filterSel.onchange=(e)=>{ filter=e.target.value; render(); };
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
+  const trashBtn=$('#btnTrash'); if(trashBtn) trashBtn.onclick=openTrash;
+  const closeTrash=$('#btnCloseTrash'); if(closeTrash) closeTrash.onclick=()=>{ const m=$('#trashModal'); if(m) m.classList.remove('open'); };
+  const trashModal=$('#trashModal'); if(trashModal) trashModal.onclick=(e)=>{ if(e.target.id==='trashModal') e.target.classList.remove('open'); };
+  const emptyBtn=$('#btnEmptyTrash'); if(emptyBtn) emptyBtn.onclick=()=>emptyTrash();
   $('#btnShareSel').onclick=()=>shareItems(items.filter(x=>selected.has(x.id)));
   $('#btnFavSel').onclick=()=>{ selected.forEach(id=>favs.has(id)?favs.delete(id):favs.add(id)); saveFavs(); selected.clear(); selecting=false; render(); toast('Favoritos atualizados.'); };
   $('#btnDelSel').onclick=()=>deleteItems(items.filter(x=>selected.has(x.id)));
   $('#search').oninput=(e)=>{ query=e.target.value; render(); };
   $('#sort').onchange=(e)=>{ sortKey=e.target.value; render(); };
-  $$('.tab').forEach(t=>t.onclick=()=>{ $$('.tab').forEach(x=>x.classList.remove('active')); t.classList.add('active'); filter=t.dataset.filter; render(); });
   $('#btnAlbum').onclick=()=>{ $('#albumModal').classList.add('open'); $('#albumName').focus(); };
   $('#btnCancelAlbum').onclick=()=>$('#albumModal').classList.remove('open');
   $('#btnSaveAlbum').onclick=()=>{ const name=$('#albumName').value.trim(); if(!name){ toast('Digite um nome para o álbum.'); return; } albums.push({id:'al:'+Date.now(), name, itemIds:[...selected]}); saveAlbums(); $('#albumName').value=''; $('#albumModal').classList.remove('open'); selected.clear(); selecting=false; render(); toast('Álbum "'+name+'" criado.'); };
@@ -434,8 +601,11 @@ async function init(){
   $('#btnCloseViewer').onclick=closeViewer;
   $('#btnPrev').onclick=()=>navViewer(-1);
   $('#btnNext').onclick=()=>navViewer(1);
-  $('#btnZoomIn').onclick=()=>{ zoom=Math.min(4,zoom+0.5); $('#stage')._applyZoom && $('#stage')._applyZoom(); };
-  $('#btnZoomOut').onclick=()=>{ zoom=Math.max(1,zoom-0.5); $('#stage')._applyZoom && $('#stage')._applyZoom(); };
+  $('#btnZoomIn').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom+0.5); };
+  $('#btnZoomOut').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom-0.5); };
+  const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._applyZoom) st._applyZoom(); };
+  const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
+  const slidesBtn=$('#btnSlides'); if(slidesBtn) slidesBtn.onclick=()=>toggleSlideshow();
   $('#btnFav').onclick=()=>{ const it=currentItem(); if(!it) return; favs.has(it.id)?favs.delete(it.id):favs.add(it.id); saveFavs(); showViewerItem(); render(); };
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
@@ -444,7 +614,7 @@ async function init(){
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('./sw.js'); }catch(e){} }
   // Filtro padrão: tudo (fotos + vídeos), sem álbum pré-selecionado, mais recentes primeiro.
   filter = 'all'; albumFilter = 'all'; sortKey = 'date-desc';
-  $$('.tab').forEach(x=>x.classList.toggle('active', x.dataset.filter==='all'));
+  const fs=$('#filter'); if(fs) fs.value='all';
   $('#sort').value = 'date-desc';
   // Banner de acesso total: re-pede a permissão ou abre as configurações.
   const allowBtn = $('#btnAllowAll'); if(allowBtn) allowBtn.onclick=async()=>{ await ensurePermissionsAndScan(); };
@@ -456,6 +626,7 @@ async function init(){
     const AppPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
     if(AppPlugin && AppPlugin.addListener) AppPlugin.addListener('resume', ()=>{ onAppResume(); });
   }catch(e){}
+  await purgeExpiredTrash();
   await loadImported();
   render();
   // Carrega TODAS as fotos e vídeos do aparelho automaticamente na abertura,
