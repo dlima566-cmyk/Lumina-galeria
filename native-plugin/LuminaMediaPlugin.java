@@ -55,7 +55,7 @@ import java.io.OutputStream;
 )
 public class LuminaMediaPlugin extends Plugin {
 
-    private boolean hasPermission(String permission) {
+    private boolean isPermissionGranted(String permission) {
         // API do framework (sem androidx): evita depender de androidx.core
         // no classpath de compilação do módulo :app.
         return getContext().checkSelfPermission(permission)
@@ -69,13 +69,13 @@ public class LuminaMediaPlugin extends Plugin {
         boolean storage = false;
         boolean userSelected = false;
         if (Build.VERSION.SDK_INT >= 33) {
-            images = hasPermission(Manifest.permission.READ_MEDIA_IMAGES);
-            video = hasPermission(Manifest.permission.READ_MEDIA_VIDEO);
+            images = isPermissionGranted(Manifest.permission.READ_MEDIA_IMAGES);
+            video = isPermissionGranted(Manifest.permission.READ_MEDIA_VIDEO);
         } else {
-            storage = hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+            storage = isPermissionGranted(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
         if (Build.VERSION.SDK_INT >= 34) {
-            userSelected = hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+            userSelected = isPermissionGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
         }
         boolean fullGranted = (Build.VERSION.SDK_INT >= 33) ? (images && video) : storage;
         // Android 14+: acesso parcial = usuário escolheu só algumas fotos/vídeos.
