@@ -19,7 +19,7 @@
         <div><h1>Lumina</h1><p>Galeria de Fotos &amp; Vídeos</p></div>
       </div>
       <label class="search">🔍 <input id="search" type="search" placeholder="Buscar por nome ou data…" aria-label="Buscar na galeria" /></label>
-      <button class="btn primary" id="btnImport">＋ Importar</button>
+      <button class="btn" id="btnImport">＋ Importar</button>
       <button class="btn" id="btnRefresh" title="Atualizar galeria">↻ Atualizar</button>
       <button class="btn" id="btnSelect">Selecionar</button>
     </div>
@@ -45,7 +45,11 @@
     <button class="btn ghost" id="btnAlbum">＋ Álbum</button>
     <span class="count" id="count"></span>
   </div>
-  <p class="hint" id="sourceHint">Toque em Importar para escolher fotos e vídeos do aparelho, ou em Atualizar para ler a galeria do sistema (Android).</p>
+  <p class="hint" id="sourceHint">Carregando todas as fotos e vídeos do aparelho automaticamente…</p>
+  <div class="perm-banner" id="permBanner" hidden>
+    <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
+    <span class="perm-actions"><button class="btn primary" id="btnAllowAll">Permitir todas as fotos</button> <button class="btn" id="btnOpenSettings">Abrir configurações</button></span>
+  </div>
   <div class="albums" id="albums"></div>
   <section id="grid" aria-label="Grade de mídias"></section>
 </main>
