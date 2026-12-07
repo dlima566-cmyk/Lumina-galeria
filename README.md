@@ -21,6 +21,7 @@ Tema escuro `#090B10`, em português.
 - **Importação como fallback (web/PWA):** seletor de arquivos do sistema,
   com arquivos persistidos em IndexedDB.
 - Grade com miniaturas e carregamento preguiçoso, indicador de vídeo/duração,
+  miniaturas de vídeo (quadro do vídeo, com o selo de duração por cima),
   agrupada por data (Hoje / Ontem / mês) quando ordenada por data.
 - Álbuns/pastas do sistema + álbuns criados pelo usuário, busca por nome/data,
   favoritos, ordenação por data/nome/tamanho, filtro fotos/vídeos/todos/favoritos/ocultos.
