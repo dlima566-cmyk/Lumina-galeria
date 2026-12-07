@@ -51,6 +51,7 @@ def rounded(img, radius):
 
 
 def icon(size, path, round_icon=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     img = gradient(size)
     d = ImageDraw.Draw(img)
     draw_mark(d, size)
@@ -61,6 +62,7 @@ def icon(size, path, round_icon=False):
 
 
 def splash(w, h, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     img = Image.new("RGB", (w, h), (9, 11, 16))  # #090B10
     s = min(w, h) // 2
     mark = gradient(s)
