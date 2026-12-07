@@ -20,13 +20,22 @@ Tema escuro `#090B10`, em português.
   configurações do app.
 - **Importação como fallback (web/PWA):** seletor de arquivos do sistema,
   com arquivos persistidos em IndexedDB.
-- Grade com miniaturas e carregamento preguiçoso, indicador de vídeo/duração.
+- Grade com miniaturas e carregamento preguiçoso, indicador de vídeo/duração,
+  agrupada por data (Hoje / Ontem / mês) quando ordenada por data.
 - Álbuns/pastas do sistema + álbuns criados pelo usuário, busca por nome/data,
-  favoritos, ordenação por data/nome/tamanho, filtro fotos/vídeos/todos.
-- Visualizador em tela cheia com zoom (pinça e botões), deslizar entre mídias,
-  player de vídeo.
-- Seleção múltipla, compartilhar, excluir, detalhes (data, tamanho,
-  resolução/duração). Favoritos e álbuns persistidos localmente.
+  favoritos, ordenação por data/nome/tamanho, filtro fotos/vídeos/todos/favoritos/ocultos.
+- Visualizador em tela cheia com zoom de verdade (pinça com dois dedos, toque
+  duplo para 2.5x, botões +/−, arrastar quando ampliado — vale também para o
+  quadro do vídeo), girar a foto em 90° (só na exibição), apresentação de
+  slides (play/pause, 3s por foto), deslizar entre mídias, player de vídeo.
+- Seleção múltipla (toque longo numa foto para começar), compartilhar, detalhes
+  (data, tamanho, resolução/duração). Excluir move para a **Lixeira**: os itens
+  ficam 30 dias, podendo ser restaurados, e só depois são apagados de vez
+  (botão 🗑 Lixeira na barra, ao lado de ＋ Álbum). Fotos e vídeos podem ser
+  ocultados da grade (filtro Ocultos, sem apagar o arquivo). Favoritos, álbuns,
+  ocultos e Lixeira persistidos localmente.
+- Topo limpo: só o nome, a busca e uma barra compacta com filtro, ordenação,
+  álbum, Lixeira e contagem.
 
 ## Rodar na web (teste)
 
