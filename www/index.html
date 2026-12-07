@@ -101,18 +101,19 @@
     <span class="sp" id="viewerTitle"></span>
     <button class="v-btn" id="btnZoomOut" aria-label="Diminuir zoom">−</button>
     <button class="v-btn" id="btnZoomIn" aria-label="Aumentar zoom">＋</button>
+    <button class="v-btn" id="btnViewerMenu" aria-label="Mais opções" aria-haspopup="true">⋮</button>
   </div>
   <div class="v-stage" id="stage"></div>
-  <div class="v-bottom">
-    <button class="btn" id="btnPrev">‹ Anterior</button>
-    <button class="btn" id="btnRotate">⟳ Girar</button>
-    <button class="btn" id="btnHide">🙈 Ocultar</button>
-    <button class="btn" id="btnSlides">▶ Slides</button>
-    <button class="btn" id="btnFav">⭐ Favorito</button>
-    <button class="btn" id="btnShare">Compartilhar</button>
-    <button class="btn" id="btnDetails">Detalhes</button>
-    <button class="btn" id="btnDelete">Excluir</button>
-    <button class="btn" id="btnNext">Próxima ›</button>
+  <div class="v-menu" id="viewerMenu" role="menu" aria-label="Opções da mídia">
+    <button class="v-menu-item" id="btnPrev" role="menuitem">‹ Anterior</button>
+    <button class="v-menu-item" id="btnNext" role="menuitem">Próxima ›</button>
+    <button class="v-menu-item" id="btnRotate" role="menuitem">⟳ Girar</button>
+    <button class="v-menu-item" id="btnHide" role="menuitem">🙈 Ocultar</button>
+    <button class="v-menu-item" id="btnSlides" role="menuitem">▶ Slides</button>
+    <button class="v-menu-item" id="btnFav" role="menuitem">⭐ Favorito</button>
+    <button class="v-menu-item" id="btnShare" role="menuitem">Compartilhar</button>
+    <button class="v-menu-item" id="btnDetails" role="menuitem">Detalhes</button>
+    <button class="v-menu-item danger" id="btnDelete" role="menuitem">Excluir</button>
   </div>
 </div>
 
