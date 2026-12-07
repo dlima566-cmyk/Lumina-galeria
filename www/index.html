@@ -19,21 +19,19 @@
         <div><h1>Lumina</h1><p>Galeria de Fotos &amp; Vídeos</p></div>
       </div>
       <label class="search">🔍 <input id="search" type="search" placeholder="Buscar por nome ou data…" aria-label="Buscar na galeria" /></label>
-      <button class="btn" id="btnImport">＋ Importar</button>
-      <button class="btn" id="btnRefresh" title="Atualizar galeria">↻ Atualizar</button>
-      <button class="btn" id="btnSelect">Selecionar</button>
-    </div>
-    <div class="tabs" role="tablist" aria-label="Filtro de mídia">
-      <button class="tab active" data-filter="all">Todos</button>
-      <button class="tab" data-filter="image">📷 Fotos</button>
-      <button class="tab" data-filter="video">🎬 Vídeos</button>
-      <button class="tab" data-filter="fav">⭐ Favoritos</button>
     </div>
   </div>
 </header>
 
 <main class="wrap">
   <div class="toolbar">
+    <select id="filter" aria-label="Filtrar mídia">
+      <option value="all">Todos</option>
+      <option value="image">Fotos</option>
+      <option value="video">Vídeos</option>
+      <option value="fav">Favoritos</option>
+      <option value="hidden">Ocultos</option>
+    </select>
     <select id="sort" aria-label="Ordenar">
       <option value="date-desc">Mais recentes</option>
       <option value="date-asc">Mais antigas</option>
@@ -43,6 +41,7 @@
       <option value="size-asc">Menor tamanho</option>
     </select>
     <button class="btn ghost" id="btnAlbum">＋ Álbum</button>
+    <button class="btn ghost" id="btnTrash">🗑 Lixeira</button>
     <span class="count" id="count"></span>
   </div>
   <p class="hint" id="sourceHint">Carregando todas as fotos e vídeos do aparelho automaticamente…</p>
@@ -84,6 +83,18 @@
   </div>
 </div>
 
+<div class="modal" id="trashModal" role="dialog" aria-modal="true" aria-label="Lixeira">
+  <div class="card">
+    <h3>🗑 Lixeira</h3>
+    <p id="trashCount">A Lixeira está vazia.</p>
+    <div id="trashList"></div>
+    <div class="row">
+      <button class="btn danger" id="btnEmptyTrash">Esvaziar lixeira</button>
+      <button class="btn" id="btnCloseTrash">Fechar</button>
+    </div>
+  </div>
+</div>
+
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Visualizador">
   <div class="v-top">
     <button class="v-btn" id="btnCloseViewer" aria-label="Fechar">✕</button>
@@ -94,6 +105,9 @@
   <div class="v-stage" id="stage"></div>
   <div class="v-bottom">
     <button class="btn" id="btnPrev">‹ Anterior</button>
+    <button class="btn" id="btnRotate">⟳ Girar</button>
+    <button class="btn" id="btnHide">🙈 Ocultar</button>
+    <button class="btn" id="btnSlides">▶ Slides</button>
     <button class="btn" id="btnFav">⭐ Favorito</button>
     <button class="btn" id="btnShare">Compartilhar</button>
     <button class="btn" id="btnDetails">Detalhes</button>
