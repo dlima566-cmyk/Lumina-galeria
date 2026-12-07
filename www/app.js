@@ -1,9 +1,12 @@
-/* Lumina Galeria 2.1.4 — app offline, sem CDN.
+/* Lumina Galeria 2.1.6 — app offline, sem CDN.
    Fontes de mídia, nesta ordem:
    1) Plugin nativo LuminaMedia (MediaStore do Android) quando presente;
    2) Arquivos importados pelo seletor do sistema, persistidos em IndexedDB;
    3) Nada de fotos de demonstração: sem mídia, mostra o estado vazio. */
 'use strict';
+/* Versão do app — fonte única para o rodapé e o diagnóstico.
+   Manter igual à "version" do package.json a cada release. */
+const APP_VERSION = '2.1.6';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -47,6 +50,20 @@ let loadingMedia = false, mediaScanned = false, scanning = false, lastScanAt = 0
 // sabermos o que aconteceu no aparelho sem adivinhar.
 let lastScan = {total:0, images:0, videos:0, files:0, fallbackUsed:false, errors:[], pluginFound:false};
 let lastScanError = '';
+/* Último erro ao tentar compartilhar — exibido no rodapé e no diagnóstico,
+   para o usuário mandar print com o motivo real em vez de "indisponível". */
+let lastShareError = '';
+function shareErrMsg(e){
+  if(!e) return 'erro desconhecido';
+  if(typeof e === 'string') return e;
+  return String(e.message || e.error || e.code || e);
+}
+/* Rodapé da grade: versão do app (para confirmar por print qual APK está
+   instalado) e, quando houver, o último erro de compartilhamento. */
+function updateFooter(){
+  const f = $('#appVersion'); if(!f) return;
+  f.textContent = 'Lumina Galeria v' + APP_VERSION + (lastShareError ? ' • Compartilhar: ' + lastShareError : '');
+}
 const thumbCache = new Map();
 const blobUrls = new Map();
 /* ---------- Desempenho (2.1.3) ----------
@@ -139,7 +156,9 @@ function diagLine(){
   return 'Permissão: ' + permState + ' • Plugin: ' + (lastScan.pluginFound ? 'ok' : 'ausente')
     + ' • Scan: ' + lastScan.total + ' itens'
     + (lastScan.fallbackUsed ? ' (fallback Files)' : '')
-    + ' • Erro: ' + (lastScanError || errs);
+    + ' • Erro: ' + (lastScanError || errs)
+    + ' • Versão: v' + APP_VERSION
+    + (lastShareError ? ' • Compartilhar: ' + lastShareError : '');
 }
 function updatePermBanner(){
   const banner = $('#permBanner'); if(!banner) return;
@@ -629,6 +648,7 @@ function appendPage(list){
   ensureSentinel(list);
 }
 function render(){
+  updateFooter();
   const list = visibleItems();
   updateCounts(list);
   renderAlbums();
@@ -804,55 +824,102 @@ function blobToBase64(blob){
     r.readAsDataURL(blob);
   });
 }
+/* Trava contra toque duplo: enquanto um compartilhamento está em andamento
+   (seletor aberto), outro toque não dispara um segundo shareItems — o
+   plugin Capacitor rejeitaria com "Can't share while sharing is in
+   progress" e o fluxo cairia no aviso falso. */
+let shareInFlight = false;
 async function shareItems(list){
   if(!list.length) return;
-  const plugin = LuminaMedia();
-  // 1) Nativo: URIs do MediaStore vão direto; importados vão em base64 (até 25 MB).
-  if(plugin && plugin.shareMedia){
-    try{
-      const items = [];
-      for(const it of list){
-        if(it.source==='mediastore' && it.uri){
-          items.push({uri: it.uri, name: it.name, mime: it.mime || ''});
-        } else if(it.blobUrl){
-          const blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null);
-          if(!blob || blob.size > MAX_SHARE_BASE64) continue;
-          items.push({name: it.name, mime: blob.type || it.mime || '', base64: await blobToBase64(blob)});
-        }
-      }
-      if(items.length){ await plugin.shareMedia({items}); return; }
-    }catch(e){ console.warn('Lumina: shareMedia nativo falhou', e); }
-  }
-  // 2) Capacitor Share com CAMINHOS reais de arquivo (nunca só o nome).
-  const sp = SharePlugin();
-  if(sp){
-    try{
-      const paths = [];
-      for(const it of list){
-        if(it.source==='mediastore' && plugin && plugin.getFile){
-          try{ const r = await plugin.getFile({uri: it.uri}); const p = r.path || r.filePath || ''; if(p) paths.push(p); }catch(e){}
-        }
-      }
-      if(paths.length){ await sp.share({title:'Lumina Galeria', text:'Compartilhado da Lumina Galeria', files: paths}); return; }
-    }catch(e){ console.warn('Lumina: Share do Capacitor falhou', e); }
-  }
-  // 3) Web Share API com arquivos (navegador — no WebView do Android não existe).
+  if(shareInFlight) return;
+  shareInFlight = true;
+  /* "O seletor abriu": se QUALQUER tentativa abrir o compartilhamento do
+     sistema, o trabalho está feito — não há toast nem download, mesmo que
+     a promessa daquele passo depois rejeite. O plugin Capacitor Share, por
+     exemplo, rejeita com "Share canceled" quando o usuário compartilha e
+     volta: o seletor devolve RESULT_CANCELED mesmo com o arquivo enviado.
+     Só chega ao download + aviso se NENHUM seletor abriu. */
+  let shareOpened = false;
   try{
-    const files = [];
-    for(const it of list){
-      let blob = null;
-      if(it.blobUrl){ blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null); }
-      else if(it.source==='mediastore'){ const src = await fullSrc(it); if(src) blob = await fetch(src).then(r=>r.blob()).catch(()=>null); }
-      if(blob) files.push(new File([blob], it.name, {type: blob.type || it.mime || 'application/octet-stream'}));
+    const plugin = LuminaMedia();
+    lastShareError = '';
+    // 1) Nativo: URIs do MediaStore vão direto; importados vão em base64 (até 25 MB).
+    if(plugin && plugin.shareMedia){
+      try{
+        const items = [];
+        for(const it of list){
+          if(it.source==='mediastore' && it.uri){
+            items.push({uri: it.uri, name: it.name, mime: it.mime || ''});
+          } else if(it.blobUrl){
+            const blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null);
+            if(!blob || blob.size > MAX_SHARE_BASE64) continue;
+            items.push({name: it.name, mime: blob.type || it.mime || '', base64: await blobToBase64(blob)});
+          }
+        }
+        if(items.length){ await plugin.shareMedia({items}); shareOpened = true; updateFooter(); return; }
+        if(!lastShareError) lastShareError = 'nativo: nenhum item válido para compartilhar';
+      }catch(e){ lastShareError = 'nativo: ' + shareErrMsg(e); console.warn('Lumina: shareMedia nativo falhou', e); }
+    } else if(!lastShareError) {
+      lastShareError = 'nativo: plugin LuminaMedia ausente';
     }
-    if(files.length && navigator.canShare && navigator.canShare({files})){ await navigator.share({files, title:'Lumina Galeria'}); return; }
-  }catch(e){ if(String(e && (e.name || e.message || e)).includes('Abort')) return; }
-  // 4) Último recurso: baixar o primeiro arquivo.
-  try{
-    const it = list[0]; const src = await fullSrc(it);
-    if(src){ const a = document.createElement('a'); a.href = src; a.download = it.name; a.click(); }
-  }catch(e){}
-  toast('Compartilhamento do sistema indisponível — arquivo baixado.');
+    // 2) Capacitor Share com 'file://' + CAMINHO real de arquivo (nunca só o
+    // nome e nunca o caminho absoluto puro — o plugin espera URLs file://).
+    const sp = SharePlugin();
+    if(sp){
+      try{
+        const paths = [];
+        for(const it of list){
+          if(it.source==='mediastore' && plugin && plugin.getFile){
+            try{ const r = await plugin.getFile({uri: it.uri}); const p = r.path || r.filePath || ''; if(p) paths.push('file://' + p); }catch(e){}
+          }
+        }
+        if(paths.length){
+          await sp.share({title:'Lumina Galeria', text:'Compartilhado da Lumina Galeria', files: paths});
+          shareOpened = true; lastShareError = ''; updateFooter(); return;
+        }
+        // Sem caminhos não chegou a tentar: mantém o erro do passo anterior.
+        if(!lastShareError) lastShareError = 'Share: nenhum caminho de arquivo obtido';
+      }catch(e){
+        const msg = shareErrMsg(e);
+        if(/cancel/i.test(msg)){
+          // O seletor ABRIU e o usuário compartilhou (ou dispensou): o
+          // plugin Capacitor devolve o RESULT_CANCELED do seletor como
+          // "Share canceled" mesmo quando o arquivo foi enviado. Não é
+          // falha — não há download nem aviso.
+          shareOpened = true; lastShareError = ''; updateFooter(); return;
+        }
+        lastShareError = 'Share: ' + msg; console.warn('Lumina: Share do Capacitor falhou', e);
+      }
+    } else if(!lastShareError) {
+      lastShareError = 'Share: plugin Share ausente';
+    }
+    // 3) Web Share API com arquivos (navegador — no WebView do Android não existe).
+    try{
+      const files = [];
+      for(const it of list){
+        let blob = null;
+        if(it.blobUrl){ blob = await fetch(it.blobUrl).then(r=>r.blob()).catch(()=>null); }
+        else if(it.source==='mediastore'){ const src = await fullSrc(it); if(src) blob = await fetch(src).then(r=>r.blob()).catch(()=>null); }
+        if(blob) files.push(new File([blob], it.name, {type: blob.type || it.mime || 'application/octet-stream'}));
+      }
+      if(files.length && navigator.canShare && navigator.canShare({files})){ await navigator.share({files, title:'Lumina Galeria'}); shareOpened = true; lastShareError = ''; updateFooter(); return; }
+      if(!lastShareError) lastShareError = 'Web Share: indisponível neste aparelho';
+    }catch(e){
+      if(String(e && (e.name || e.message || e)).includes('Abort')){ shareOpened = true; lastShareError = ''; updateFooter(); return; }
+      lastShareError = 'Web Share: ' + shareErrMsg(e);
+    }
+    // 4) Só chega aqui se NENHUM seletor abriu: baixa o primeiro arquivo e
+    // o toast diz o motivo real da falha.
+    if(shareOpened) return;
+    try{
+      const it = list[0]; const src = await fullSrc(it);
+      if(src){ const a = document.createElement('a'); a.href = src; a.download = it.name; a.click(); }
+    }catch(e){}
+    toast('Não foi possível compartilhar: ' + (lastShareError || 'erro desconhecido') + ' — arquivo baixado.');
+    updateFooter();
+  } finally {
+    shareInFlight = false;
+  }
 }
 /* Excluir move para a Lixeira (30 dias, com restauração) — não apaga de vez. */
 async function deleteItems(list){

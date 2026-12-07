@@ -476,18 +476,26 @@ public class LuminaMediaPlugin extends Plugin {
             }
             ArrayList<Uri> contentUris = new ArrayList<>();
             ArrayList<String> mimeTypes = new ArrayList<>();
+            List<String> itemErrors = new ArrayList<>();
             for (int i = 0; i < items.length(); i++) {
+                try {
                 // JSONArray.getJSONObject devolve JSONObject (não JSObject):
                 // JSArray não sobrescreve o método, então não dá para atribuir
                 // direto a JSObject sem cast — e o cast falharia em runtime,
                 // porque os elementos são JSONObject comuns.
                 JSONObject item = items.getJSONObject(i);
-                if (item == null) continue;
-                String name = item.getString("name");
+                if (item == null) { itemErrors.add("item " + i + ": vazio"); continue; }
+                // BUG CORRIGIDO (v2.1.6): JSONObject.getString() LANÇA
+                // JSONException quando a chave não existe — e o JS nunca
+                // manda as duas chaves juntas: itens da galeria vêm sem
+                // "base64" e importados vêm sem "uri". Com getString, o
+                // share nativo falhava SEMPRE e o app caía no fallback
+                // "arquivo baixado". optString devolve "" quando falta.
+                String name = item.optString("name", "");
                 if (name == null || name.isEmpty()) name = "lumina-" + System.currentTimeMillis() + "-" + i;
-                String mime = item.getString("mime");
-                String uriStr = item.getString("uri");
-                String base64 = item.getString("base64");
+                String mime = item.optString("mime", "");
+                String uriStr = item.optString("uri", "");
+                String base64 = item.optString("base64", "");
                 File outFile;
                 if (uriStr != null && !uriStr.isEmpty()) {
                     Uri uri = Uri.parse(uriStr);
@@ -503,15 +511,21 @@ public class LuminaMediaPlugin extends Plugin {
                         out.write(data);
                     }
                 } else {
+                    itemErrors.add("item " + i + " (" + name + "): sem uri nem base64");
                     continue;
                 }
                 if (mime == null || mime.isEmpty()) mime = mimeFromName(outFile.getName());
                 mimeTypes.add(mime == null ? "" : mime);
                 contentUris.add(FileProvider.getUriForFile(
                         getContext(), getContext().getPackageName() + ".fileprovider", outFile));
+                } catch (Exception e) {
+                    // Um item ruim não mata o compartilhamento dos outros.
+                    itemErrors.add("item " + i + ": " + e.getMessage());
+                }
             }
             if (contentUris.isEmpty()) {
-                call.reject("Não foi possível preparar os arquivos para compartilhar");
+                String detail = itemErrors.isEmpty() ? "" : " (" + String.join("; ", itemErrors) + ")";
+                call.reject("Não foi possível preparar os arquivos para compartilhar" + detail);
                 return;
             }
             Intent intent = new Intent(contentUris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
@@ -527,25 +541,40 @@ public class LuminaMediaPlugin extends Plugin {
                 intent.setClipData(clip);
             }
             Intent chooser = Intent.createChooser(intent, "Compartilhar com");
+            // Resolver DEPOIS de abrir o seletor — e um erro ao resolver não
+            // pode mais virar reject: o seletor já abriu e o arquivo já está
+            // a caminho do app escolhido. (Antes, o resolve estava dentro do
+            // mesmo try do startActivity, então qualquer erro ali rejeitava
+            // a promessa mesmo com o seletor já aberto.)
             if (getActivity() != null) {
                 getActivity().runOnUiThread(() -> {
                     try {
                         getActivity().startActivity(chooser);
+                    } catch (Exception e) {
+                        call.reject("Não foi possível abrir o compartilhamento: " + e.getMessage());
+                        return;
+                    }
+                    try {
                         JSObject ret = new JSObject();
                         ret.put("shared", true);
                         ret.put("count", contentUris.size());
                         call.resolve(ret);
-                    } catch (Exception e) {
-                        call.reject("Não foi possível abrir o compartilhamento: " + e.getMessage());
-                    }
+                    } catch (Exception ignored) {}
                 });
             } else {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(chooser);
-                JSObject ret = new JSObject();
-                ret.put("shared", true);
-                ret.put("count", contentUris.size());
-                call.resolve(ret);
+                try {
+                    getContext().startActivity(chooser);
+                } catch (Exception e) {
+                    call.reject("Não foi possível abrir o compartilhamento: " + e.getMessage());
+                    return;
+                }
+                try {
+                    JSObject ret = new JSObject();
+                    ret.put("shared", true);
+                    ret.put("count", contentUris.size());
+                    call.resolve(ret);
+                } catch (Exception ignored) {}
             }
         } catch (Exception e) {
             call.reject("Não foi possível preparar o compartilhamento: " + e.getMessage());

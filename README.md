@@ -52,7 +52,9 @@ Tema escuro `#090B10`, em português.
 - **Compartilhar:** abre o seletor do sistema Android (Intent via FileProvider)
   com o arquivo de verdade — o plugin nativo `shareMedia` copia a mídia para
   o cache e gera a URI de conteúdo; importados vão em base64 (até 25 MB).
-  O download só acontece se nenhum compartilhamento estiver disponível.
+  O download só acontece se nenhum compartilhamento estiver disponível — e o
+  aviso mostra o motivo real da falha. O rodapé da grade mostra a versão do
+  app (ex.: v2.1.6) para confirmar qual APK está instalado.
 
 ## Rodar na web (teste)
 
