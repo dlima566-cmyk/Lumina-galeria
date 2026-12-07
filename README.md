@@ -29,6 +29,9 @@ Tema escuro `#090B10`, em português.
   duplo para 2.5x, botões +/−, arrastar quando ampliado — vale também para o
   quadro do vídeo), girar a foto em 90° (só na exibição), apresentação de
   slides (play/pause, 3s por foto), deslizar entre mídias, player de vídeo.
+  As ações do visualizador (anterior/próxima, girar, ocultar, slides,
+  favorito, compartilhar, detalhes, excluir) ficam no menu ⋮ no topo do
+  visualizador, em vez de uma barra embaixo do vídeo/foto.
 - Seleção múltipla (toque longo numa foto para começar), compartilhar, detalhes
   (data, tamanho, resolução/duração). Excluir move para a **Lixeira**: os itens
   ficam 30 dias, podendo ser restaurados, e só depois são apagados de vez
@@ -37,6 +40,11 @@ Tema escuro `#090B10`, em português.
   ocultos e Lixeira persistidos localmente.
 - Topo limpo: só o nome, a busca e uma barra compacta com filtro, ordenação,
   álbum, Lixeira e contagem.
+- **Botão VOLTAR do Android:** volta para a tela anterior em vez de fechar
+  o app — fecha o visualizador, depois o modal aberto, depois cancela a
+  seleção, depois limpa busca/filtro/álbum (um nível por vez). Na grade
+  principal, é preciso apertar VOLTAR duas vezes em até 2 segundos para
+  sair; um toque só mostra o aviso. (Plugin `@capacitor/app`.)
 - **Carregamento rápido:** a grade abre com os ~200 mais recentes e completa
   o resto em lotes em segundo plano; a grade é paginada (~80 por vez, com
   rolagem infinita) e as miniaturas são menores (240px, JPEG 65) com no
