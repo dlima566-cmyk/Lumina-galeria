@@ -1,1 +1,16 @@
-{"dependencies":{"@capacitor/android":"^6.1.2","@capacitor/cli":"^6.1.2","@capacitor/core":"^6.1.2","@capacitor/share":"^6.0.2"},"description":"Lumina Galeria de Fotos e Vídeos para Android","name":"lumina-galeria","private":true,"scripts":{"build:apk":"cd android && ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs=-Xmx1024m","sync":"npx cap sync android"},"version":"2.1.2"}
+{
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/share": "^6.0.2"
+  },
+  "description": "Lumina Galeria de Fotos e Vídeos para Android",
+  "name": "lumina-galeria",
+  "private": true,
+  "scripts": {
+    "build:apk": "cd android && ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs=-Xmx1024m",
+    "sync": "npx cap sync android"
+  },
+  "version": "2.1.3"
+}
