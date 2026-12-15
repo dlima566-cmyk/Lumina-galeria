@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -1162,27 +1162,68 @@ async function deletePermanently(entry){
   saveTrash();
   return 'deleted';
 }
+/* Exclui itens da galeria (MediaStore) em lotes de até 50 — pedir a
+   exclusão de centenas de arquivos de uma vez (250 na Lixeira) fazia o
+   pedido ao sistema falhar e nada era excluído. Se um lote falhar, tenta
+   pedaços de 10 e, por último, um a um — assim um arquivo problemático
+   não trava todos os outros. Devolve {canceled, error}: canceled=true se
+   o usuário cancelou um diálogo do sistema (para tudo na hora); error é
+   o motivo real da última falha, para o toast não ser genérico. Remove
+   da Lixeira só o que foi excluído de fato. */
+async function deleteSysItemsBatched(sysItems){
+  const plugin=LuminaMedia();
+  let lastError='';
+  const removeGone=(goneUris)=>{
+    const gone=new Set(Array.isArray(goneUris) ? goneUris : []);
+    for(const t of sysItems){ if(gone.has(t.uri)) trash=trash.filter(x=>x.id!==t.id); }
+  };
+  async function tryBatch(chunk){
+    const r=await plugin.deleteMediaBatch({uris: chunk.map(t=>t.uri)});
+    if(r && r.canceled) return 'canceled';
+    removeGone(r && r.deletedUris);
+    return 'ok';
+  }
+  if(!plugin || !plugin.deleteMediaBatch){
+    for(const t of [...sysItems]){
+      const s=await deletePermanently(t);
+      if(s==='canceled') return {canceled:true,error:''};
+      if(s==='failed') lastError='exclusão individual falhou';
+    }
+    return {canceled:false,error:lastError};
+  }
+  for(let i=0;i<sysItems.length;i+=50){
+    const chunk=sysItems.slice(i,i+50);
+    try{
+      if(await tryBatch(chunk)==='canceled') return {canceled:true,error:''};
+    }catch(e){
+      lastError=(e && e.message) ? e.message : String(e);
+      for(let j=0;j<chunk.length;j+=10){
+        const sub=chunk.slice(j,j+10);
+        try{
+          if(await tryBatch(sub)==='canceled') return {canceled:true,error:''};
+        }catch(e2){
+          lastError=(e2 && e2.message) ? e2.message : String(e2);
+          for(const t of sub){
+            if(!trash.some(x=>x.id===t.id)) continue;
+            const s=await deletePermanently(t);
+            if(s==='canceled') return {canceled:true,error:''};
+          }
+        }
+      }
+    }
+  }
+  return {canceled:false,error:lastError};
+}
 /* Na abertura, apaga de vez o que passou de 30 dias na Lixeira. */
 async function purgeExpiredTrash(){
   const limit=TRASH_DAYS*24*3600*1000, now=Date.now();
   const expired = trash.filter(t=>now - t.deletedAt > limit);
   if(!expired.length) return;
-  // Galeria: um único diálogo do sistema para todos (limpeza automática,
-  // sem toast). Importados: um a um no IndexedDB. Se o usuário cancelar,
+  // Galeria: lotes com diálogo do sistema (limpeza automática, sem
+  // toast). Importados: um a um no IndexedDB. Se o usuário cancelar,
   // os itens ficam na Lixeira — não somem sem ser excluídos.
   const sysItems=expired.filter(t=>t.source==='mediastore' && t.uri);
-  const plugin=LuminaMedia();
-  if(sysItems.length && plugin && plugin.deleteMediaBatch){
-    try{
-      const r=await plugin.deleteMediaBatch({uris: sysItems.map(t=>t.uri)});
-      if(!(r && r.canceled)){
-        const gone=new Set(Array.isArray(r && r.deletedUris) ? r.deletedUris : []);
-        for(const t of sysItems){ if(gone.has(t.uri)) trash=trash.filter(x=>x.id!==t.id); }
-      }
-    }catch(e){}
-  } else {
-    for(const t of [...sysItems]){ await deletePermanently(t); }
-  }
+  await deleteSysItemsBatched(sysItems);
   for(const t of expired.filter(t=>t.source!=='mediastore' || !t.uri)){ await deletePermanently(t); }
   saveTrash();
 }
@@ -1196,35 +1237,27 @@ async function restoreTrashItem(entry){
   if(entry.source==='mediastore') await ensurePermissionsAndScan();
   toast('"'+entry.name+'" restaurado.');
 }
+let emptyTrashInFlight=false;
 async function emptyTrash(){
-  if(!trash.length) return;
+  if(!trash.length || emptyTrashInFlight) return;
   if(!confirm('Esvaziar a Lixeira? Os '+trash.length+' item(ns) serão excluídos de vez.')) return;
-  const plugin=LuminaMedia();
-  const sysItems=trash.filter(t=>t.source==='mediastore' && t.uri);
-  const impItems=trash.filter(t=>t.source!=='mediastore' || !t.uri);
-  let canceled=false;
-  if(sysItems.length && plugin && plugin.deleteMediaBatch){
-    // UM único diálogo do sistema para todos os arquivos da galeria.
-    try{
-      const r=await plugin.deleteMediaBatch({uris: sysItems.map(t=>t.uri)});
-      if(r && r.canceled){ canceled=true; }
-      else {
-        const gone=new Set(Array.isArray(r && r.deletedUris) ? r.deletedUris : []);
-        for(const t of sysItems){ if(gone.has(t.uri)) trash=trash.filter(x=>x.id!==t.id); }
-      }
-    }catch(e){ /* nada removido; o toast de restantes abaixo cobre */ }
-  } else {
-    for(const t of [...sysItems]){ const s=await deletePermanently(t); if(s==='canceled'){ canceled=true; break; } }
-  }
-  if(!canceled){
-    for(const t of [...impItems]){ await deletePermanently(t); }
-  }
-  saveTrash();
-  renderTrashList(); render();
-  // Um único toast, sempre: nunca um por arquivo.
-  if(canceled) toast('Exclusão cancelada — os arquivos continuam na Lixeira.');
-  else if(trash.length) toast('Não foi possível excluir '+trash.length+' item(ns) — continuam na Lixeira.');
-  else toast('Lixeira esvaziada.');
+  emptyTrashInFlight=true;
+  try{
+    const sysItems=trash.filter(t=>t.source==='mediastore' && t.uri);
+    const impItems=trash.filter(t=>t.source!=='mediastore' || !t.uri);
+    // Lotes de até 50 por diálogo do sistema (250 de uma vez falhava).
+    const {canceled,error}=await deleteSysItemsBatched(sysItems);
+    if(!canceled){
+      for(const t of [...impItems]){ await deletePermanently(t); }
+    }
+    saveTrash();
+    renderTrashList(); render();
+    // Um único toast, sempre: nunca um por arquivo. Se sobrar item, o
+    // motivo real da falha vai junto para dar para diagnosticar.
+    if(canceled) toast('Exclusão cancelada — os arquivos continuam na Lixeira.');
+    else if(trash.length) toast('Não foi possível excluir '+trash.length+' item(ns)'+(error?(' ('+error+')'):'')+' — continuam na Lixeira.');
+    else toast('Lixeira esvaziada.');
+  } finally { emptyTrashInFlight=false; }
 }
 /* Importado na Lixeira: o blob vive no IndexedDB — recria o blobUrl em
    memória para ver o arquivo (nunca salvo: saveTrash tira o blobUrl). */

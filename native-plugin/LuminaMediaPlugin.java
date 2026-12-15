@@ -126,6 +126,7 @@ public class LuminaMediaPlugin extends Plugin {
     private int pendingDeleteTotal;
     private int pendingDeleteCount;
     private ArrayList<Uri> pendingDeleteUris; // lote API <30: URIs ainda aguardando confirmação
+    private ArrayList<String> pendingDeleteUriStrings; // lote API 30+: URIs como vieram do JS (eco exato no resultado)
     private ArrayList<String> pendingDeletedUris; // URIs já excluídas de fato (para o JS remover só essas)
     private Uri pendingSingleUri;
 
@@ -882,10 +883,11 @@ public class LuminaMediaPlugin extends Plugin {
         if (uris == null || uris.length() == 0) { call.reject("Nenhum item para excluir"); return; }
         if (pendingDeleteCall != null) { call.reject("Já há uma exclusão aguardando confirmação"); return; }
         ArrayList<Uri> list = new ArrayList<>();
+        ArrayList<String> listStrings = new ArrayList<>();
         for (int i = 0; i < uris.length(); i++) {
             try {
                 String s = uris.getString(i);
-                if (s != null && !s.isEmpty()) list.add(Uri.parse(s));
+                if (s != null && !s.isEmpty()) { list.add(Uri.parse(s)); listStrings.add(s); }
             } catch (Exception ignored) {}
         }
         if (list.isEmpty()) { call.reject("Nenhum item para excluir"); return; }
@@ -897,11 +899,12 @@ public class LuminaMediaPlugin extends Plugin {
                 pendingDeleteTotal = list.size();
                 pendingDeleteCount = 0;
                 pendingDeleteUris = new ArrayList<>(list);
+                pendingDeleteUriStrings = listStrings;
                 pendingDeletedUris = new ArrayList<>();
                 saveCall(call);
                 launchDeleteSender(pi.getIntentSender(), REQUEST_DELETE_BATCH);
             } catch (Exception e) {
-                call.reject("Não foi possível pedir a exclusão: " + e.getMessage());
+                call.reject("Não foi possível pedir a exclusão: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
             return;
         }
@@ -997,6 +1000,7 @@ public class LuminaMediaPlugin extends Plugin {
         pendingDeleteTotal = 0;
         pendingDeleteCount = 0;
         pendingDeleteUris = null;
+        pendingDeleteUriStrings = null;
         pendingDeletedUris = null;
         pendingSingleUri = null;
     }
@@ -1038,8 +1042,13 @@ public class LuminaMediaPlugin extends Plugin {
         if (requestCode == REQUEST_DELETE_BATCH) {
             if (resultCode == Activity.RESULT_OK) {
                 // O sistema excluiu tudo o que foi confirmado no diálogo.
+                // Devolve as URIs exatamente como o JS mandou, para a
+                // remoção da lista da Lixeira casar sem depender de
+                // normalização de Uri.toString().
                 pendingDeleteCount = pendingDeleteTotal;
-                if (pendingDeleteUris != null) {
+                if (pendingDeleteUriStrings != null) {
+                    pendingDeletedUris = new ArrayList<>(pendingDeleteUriStrings);
+                } else if (pendingDeleteUris != null) {
                     pendingDeletedUris = new ArrayList<>();
                     for (Uri u : pendingDeleteUris) pendingDeletedUris.add(u.toString());
                 }
