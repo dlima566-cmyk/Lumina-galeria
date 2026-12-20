@@ -266,3 +266,86 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 .trim-audio input{width:18px;height:18px;accent-color:var(--accent)}
 .trim-note{margin-top:12px}
 .trim-row{flex-wrap:wrap}
+
+/* ===== 2.5.1 — animações suaves =====
+   Só transform/opacity (GPU), 180–320ms, ease-out. NENHUMA transição no
+   transform da mídia do visualizador durante gestos: a mídia só anima
+   opacity ao entrar; pinça/pan/arrasto continuam 1:1 com o dedo. */
+:root{--ease:cubic-bezier(.22,.9,.28,1);--ease-spring:cubic-bezier(.34,1.35,.44,1)}
+/* Troca de abas: conteúdo entra com fade + leve subida */
+.tab.active{animation:lum-tab-in .26s var(--ease)}
+@keyframes lum-tab-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+/* Pílula da navegação desliza entre as abas (elemento #navPill via JS) */
+#bottomNav{position:fixed}
+#navPill{position:absolute;top:9px;left:0;width:64px;height:33px;border-radius:999px;background:color-mix(in srgb,var(--accent) 24%,transparent);transition:transform .34s var(--ease),opacity .2s ease;opacity:0;pointer-events:none;z-index:0}
+.nav-item{position:relative;z-index:1}
+body.has-nav-pill .nav-item.active .ni-ico{background:transparent}
+.nav-item .ni-ico{transition:transform .22s var(--ease-spring),background .2s ease}
+.nav-item.active .ni-ico{transform:translateY(-1px) scale(1.08)}
+/* Grade: reflow suave ao filtrar/buscar + tiles entram em cascata leve */
+#grid.grid-in{animation:lum-grid-in .24s var(--ease)}
+@keyframes lum-grid-in{from{opacity:.25;transform:translateY(6px)}to{opacity:1;transform:none}}
+.tile{transition:transform .18s var(--ease),outline-color .15s ease;animation:lum-tile-in .3s var(--ease) both}
+@keyframes lum-tile-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+.tile.pressing{transform:scale(.94)}
+.tile img{transition:opacity .38s ease}
+.group-head{animation:lum-tab-in .3s var(--ease) both}
+.tile.selected .check{animation:lum-check-pop .26s var(--ease-spring)}
+@keyframes lum-check-pop{0%{transform:scale(.4)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
+/* Barra de seleção sobe suave */
+#selectBar.show{animation:lum-bar-in .3s var(--ease-spring)}
+@keyframes lum-bar-in{from{opacity:0;transform:translate(-50%,18px) scale(.96)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+/* Visualizador: abre com fade + escala leve, barra superior desce,
+   mídia entra só com opacity (sem brigar com pinça/pan) */
+#viewer.open{animation:lum-viewer-in .24s var(--ease)}
+@keyframes lum-viewer-in{from{opacity:0}to{opacity:1}}
+#viewer.open .v-stage{animation:lum-stage-in .3s var(--ease)}
+@keyframes lum-stage-in{from{opacity:.4;transform:scale(.965) translateY(12px)}to{opacity:1;transform:none}}
+#viewer.open .v-top{animation:lum-vtop-in .3s var(--ease)}
+@keyframes lum-vtop-in{from{opacity:0;transform:translateY(-14px)}to{opacity:1;transform:none}}
+.v-stage>img,.v-stage>video{animation:lum-media-in .28s ease}
+@keyframes lum-media-in{from{opacity:0}to{opacity:1}}
+#viewer.closing{opacity:0;transition:opacity .18s ease;pointer-events:none}
+#viewer.closing .v-stage{transform:scale(.97) translateY(14px);transition:transform .18s ease}
+#viewer.closing .v-top{opacity:0;transform:translateY(-10px);transition:opacity .16s ease,transform .16s ease}
+.v-btn{transition:transform .14s var(--ease),background .15s ease}
+.v-btn:active{transform:scale(.88)}
+.v-btn.v-fav.heart-beat{animation:lum-heart-beat .45s var(--ease-spring)}
+@keyframes lum-heart-beat{0%{transform:scale(1)}35%{transform:scale(1.45)}65%{transform:scale(.9)}100%{transform:scale(1)}}
+/* Menus ⋮ abrem do canto, com fade + escala */
+.v-menu.open,.home-menu.open{animation:lum-menu-in .2s var(--ease);transform-origin:top right}
+@keyframes lum-menu-in{from{opacity:0;transform:scale(.9) translateY(-6px)}to{opacity:1;transform:none}}
+/* Modais (detalhes, álbum, lixeira, corte, editor, cofre): fundo em
+   fade e cartão sobe suave */
+.modal.open,.vault-modal.open{animation:lum-backdrop-in .22s ease}
+@keyframes lum-backdrop-in{from{opacity:0}to{opacity:1}}
+.modal.open .card{animation:lum-card-in .3s var(--ease)}
+@keyframes lum-card-in{from{opacity:0;transform:translateY(26px) scale(.98)}to{opacity:1;transform:none}}
+/* Toasts deslizam para entrar e sair */
+.toast{animation:lum-toast-in .3s var(--ease-spring)}
+@keyframes lum-toast-in{from{opacity:0;transform:translateX(28px) scale(.96)}to{opacity:1;transform:none}}
+.toast.out{opacity:0;transform:translateX(28px);transition:opacity .22s ease,transform .22s ease}
+/* Chips de filtro/busca */
+.filter-chip,.search-chip,.chip{transition:background .2s ease,color .2s ease,border-color .2s ease,transform .14s var(--ease-spring),box-shadow .2s ease}
+.filter-chip.active{box-shadow:0 4px 14px rgba(0,0,0,.35)}
+/* Scrubber: bolha aparece suave, alça com mola ao agarrar */
+.scrub-handle{transition:opacity .25s ease,transform .2s var(--ease-spring)}
+.scrub-bubble{transform:translateY(-50%) scale(.85);transition:opacity .18s ease,transform .22s var(--ease-spring)}
+#scrubber.dragging .scrub-bubble{transform:translateY(-50%) scale(1)}
+/* Coração do toque duplo: mola mais macia */
+#heartPop.pop{animation:lum-heart .8s var(--ease-spring) forwards}
+/* Cartões e linhas entram em cascata leve */
+.collection-card,.edit-tool-card{animation:lum-tab-in .32s var(--ease) both}
+.lib-row{animation:lum-tab-in .3s var(--ease) both}
+.edit-tool-card{transition:transform .14s var(--ease)}
+.edit-tool-card:active{transform:scale(.97)}
+.accent-dot{transition:transform .16s var(--ease-spring),box-shadow .2s ease}
+.accent-dot.active{transform:scale(1.15)}
+/* Movimento reduzido: respeita a preferência do sistema */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+/* Editor de fotos desliza para cima ao abrir */
+.lum-ed-overlay{animation:lum-backdrop-in .22s ease}
+.lum-ed-sheet{animation:lum-sheet-in .32s var(--ease)}
+@keyframes lum-sheet-in{from{opacity:.4;transform:translateY(42px)}to{opacity:1;transform:none}}
