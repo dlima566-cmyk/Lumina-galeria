@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '2.4.2';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -936,7 +936,7 @@ function showViewerItem(list){
     const el=stage.firstChild; if(!el || !el.style) return;
     el.style.transform=`translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rot}deg)`;
   };
-  stage._applyZoom=applyZoom; stage._clampPan=clampPan;
+  stage._applyZoom=applyZoom;
   const clampPan=()=>{
     const el=stage.firstChild;
     if(zoom<=1 || !el || !el.offsetWidth){ if(zoom<=1){ panX=0; panY=0; } return; }
@@ -946,6 +946,9 @@ function showViewerItem(list){
     const maxX=Math.max(0,(w-sr.width)/2), maxY=Math.max(0,(h-sr.height)/2);
     panX=Math.max(-maxX,Math.min(maxX,panX)); panY=Math.max(-maxY,Math.min(maxY,panY));
   };
+  // Atribuir DEPOIS da declaração: referenciar clampPan antes do const
+  // lança ReferenceError (TDZ) e o visualizador nunca abria (v2.4.1).
+  stage._clampPan=clampPan;
   /* Aplica novo zoom mantendo fixo na tela o ponto sob (cx,cy);
      sem cx/cy, ancora no centro da tela. */
   const setZoom=(z,cx,cy)=>{
