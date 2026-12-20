@@ -7,8 +7,8 @@ android {
         applicationId "com.lumina.galeria"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 241
+        versionName "2.4.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +16,31 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+
+    // Assinatura estavel (v2.4.1): sem isto cada build do CI usava uma
+    // chave debug nova e o Android recusava atualizar por cima do app
+    // instalado. O keystore (PKCS12, alias lumina) vive no repo em
+    // base64 (lumina.keystore.b64) e e decodificado aqui se faltar.
+    // App pessoal sideloaded; repo publico por escolha do David.
+    signingConfigs {
+        lumina {
+            def ks = file('lumina.keystore')
+            if (!ks.exists()) {
+                ks.bytes = file('lumina.keystore.b64').text.replaceAll(/\s/, '').decodeBase64()
+            }
+            storeFile ks
+            storeType 'PKCS12'
+            storePassword 'lumina2026'
+            keyAlias 'lumina'
+            keyPassword 'lumina2026'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.lumina
+        }
         release {
+            signingConfig signingConfigs.lumina
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
