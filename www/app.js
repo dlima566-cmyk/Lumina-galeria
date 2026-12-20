@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -923,29 +923,58 @@ function showViewerItem(list){
   const stage=$('#stage');
   const oldV=stage.querySelector('video'); if(oldV) oldV.pause();
   stage.innerHTML='';
-  zoom=1; panX=0; panY=0; rot=0;
+  zoom=1; panX=0; panY=0; rot=0; lastTap=0;
+  /* ---- Motor de zoom (v2.4.1) ----
+     Origem da transformação FIXA no centro; a ancoragem no ponto focal
+     (pinça/toque duplo/roda) é feita na matemática do pan. Recalcular
+     transform-origin a cada movimento fazia a imagem pular e deslizar
+     para longe dos dedos. Sem transição CSS durante gestos (a antiga
+     transition de .12s brigava com cada atualização da pinça); a
+     animação do toque duplo/botões é feita quadro a quadro aqui. */
+  const ZMIN=1, ZMAX=5;
   const applyZoom=()=>{
     const el=stage.firstChild; if(!el || !el.style) return;
     el.style.transform=`translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rot}deg)`;
   };
-  stage._applyZoom=applyZoom;
+  stage._applyZoom=applyZoom; stage._clampPan=clampPan;
   const clampPan=()=>{
-    const r=stage.getBoundingClientRect();
-    const maxX=Math.max(0,(r.width*(zoom-1))/2+80), maxY=Math.max(0,(r.height*(zoom-1))/2+80);
+    const el=stage.firstChild;
+    if(zoom<=1 || !el || !el.offsetWidth){ if(zoom<=1){ panX=0; panY=0; } return; }
+    const sr=stage.getBoundingClientRect();
+    let w=el.offsetWidth*zoom, h=el.offsetHeight*zoom;
+    if(rot%180!==0){ const t=w; w=h; h=t; }
+    const maxX=Math.max(0,(w-sr.width)/2), maxY=Math.max(0,(h-sr.height)/2);
     panX=Math.max(-maxX,Math.min(maxX,panX)); panY=Math.max(-maxY,Math.min(maxY,panY));
   };
-  /* Zoom 1x–5x, centrado no ponto tocado (pinça/toque duplo) ou no centro (botões/roda). */
+  /* Aplica novo zoom mantendo fixo na tela o ponto sob (cx,cy);
+     sem cx/cy, ancora no centro da tela. */
   const setZoom=(z,cx,cy)=>{
-    zoom=Math.min(5,Math.max(1,z));
-    if(zoom===1){ panX=0; panY=0; }
-    const el=stage.firstChild;
-    if(el && el.style){
-      if(cx!=null && cy!=null){ const r=el.getBoundingClientRect(); el.style.transformOrigin=((cx-r.left)/r.width*100)+'% '+((cy-r.top)/r.height*100)+'%'; }
-      else el.style.transformOrigin='50% 50%';
+    const nz=Math.min(ZMAX,Math.max(ZMIN,z));
+    if(nz!==zoom){
+      const sr=stage.getBoundingClientRect();
+      const fx=(cx!=null?cx:sr.left+sr.width/2)-(sr.left+sr.width/2);
+      const fy=(cy!=null?cy:sr.top+sr.height/2)-(sr.top+sr.height/2);
+      panX=fx-(fx-panX)*(nz/zoom);
+      panY=fy-(fy-panY)*(nz/zoom);
+      zoom=nz;
     }
     clampPan(); applyZoom();
   };
   stage._setZoom=setZoom;
+  /* Animação suave (toque duplo e botões +/-): interpola o zoom em
+     escala logarítmica, ancorado no ponto focal, sem transição CSS. */
+  let zoomAnim=null;
+  const animateZoom=(target,cx,cy)=>{
+    if(zoomAnim) cancelAnimationFrame(zoomAnim);
+    const z0=zoom, t0=performance.now(), dur=220;
+    const step=(now)=>{
+      const k=Math.min(1,(now-t0)/dur), e=1-Math.pow(1-k,3);
+      setZoom(z0*Math.pow(target/z0,e),cx,cy);
+      zoomAnim = k<1 ? requestAnimationFrame(step) : null;
+    };
+    zoomAnim=requestAnimationFrame(step);
+  };
+  stage._animateZoom=animateZoom;
   fullSrc(it).then(src=>{
     if(it.type==='video'){
       const v=document.createElement('video'); v.controls=true; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
@@ -963,53 +992,61 @@ function showViewerItem(list){
     }
     applyZoom();
   });
-  // Gestos: pinça amplia/reduz (com pan), 1 dedo arrasta quando ampliado e
-  // desliza para trocar de foto quando em 1x; toque duplo alterna 1x <-> 2.5x.
-  let sx=0, sy=0, lx=0, ly=0, pinchD=0, pinchMid=null, pinchZoom=1, moved=0, panning=false, pinched=false;
-  stage.ontouchstart=(e)=>{
-    const t=e.touches;
-    if(t.length===1){ sx=t[0].clientX; sy=t[0].clientY; lx=sx; ly=sy; moved=0; panning = zoom>1; }
-    if(t.length===2){
-      pinchD=Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
-      pinchMid={x:(t[0].clientX+t[1].clientX)/2, y:(t[0].clientY+t[1].clientY)/2};
-      pinchZoom=zoom; panning=false;
-    }
+  // Gestos (Pointer Events, um sistema só): pinça amplia ancorada no
+  // ponto entre os dedos e arrasta junto; 1 dedo arrasta quando
+  // ampliado e desliza para trocar de item em 1x; toque duplo alterna
+  // 1x <-> 2.5x no ponto tocado. Segundo dedo cancela o deslize; sair
+  // um dedo da pinça reancora o arrasto sem salto; pointercancel é
+  // tratado igual a soltar, nada fica preso.
+  const pointers=new Map();
+  let sx=0, sy=0, lx=0, ly=0, moved=0, downAt=0, hadPinch=false;
+  let pinchD0=0, pinchZoom0=1, pinchMid=null;
+  const midOf=()=>{ const p=[...pointers.values()]; return {x:(p[0].x+p[1].x)/2, y:(p[0].y+p[1].y)/2}; };
+  const distOf=()=>{ const p=[...pointers.values()]; return Math.hypot(p[0].x-p[1].x, p[0].y-p[1].y); };
+  stage.onpointerdown=(e)=>{
+    if(zoomAnim){ cancelAnimationFrame(zoomAnim); zoomAnim=null; }
+    try{ stage.setPointerCapture(e.pointerId); }catch(_){}
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===1){ sx=lx=e.clientX; sy=ly=e.clientY; moved=0; downAt=Date.now(); hadPinch=false; }
+    else if(pointers.size===2){ hadPinch=true; pinchD0=distOf(); pinchZoom0=zoom; pinchMid=midOf(); }
   };
-  stage.ontouchmove=(e)=>{
-    const t=e.touches;
-    if(t.length===2 && pinchD){
+  stage.onpointermove=(e)=>{
+    if(!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===2 && pinchD0>0){
       e.preventDefault();
-      const d=Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
-      const mid={x:(t[0].clientX+t[1].clientX)/2, y:(t[0].clientY+t[1].clientY)/2};
-      panX += mid.x-pinchMid.x; panY += mid.y-pinchMid.y; pinchMid=mid;
-      pinched=true; moved=1;
-      setZoom(pinchZoom*d/pinchD, mid.x, mid.y);
-    } else if(t.length===1){
-      const dx=t[0].clientX-lx, dy=t[0].clientY-ly; lx=t[0].clientX; ly=t[0].clientY;
-      moved=Math.max(moved, Math.abs(t[0].clientX-sx)+Math.abs(t[0].clientY-sy));
-      if(panning){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
+      const mid=midOf();
+      panX+=mid.x-pinchMid.x; panY+=mid.y-pinchMid.y; pinchMid=mid;
+      setZoom(pinchZoom0*distOf()/pinchD0, mid.x, mid.y);
+    } else if(pointers.size===1){
+      const dx=e.clientX-lx, dy=e.clientY-ly; lx=e.clientX; ly=e.clientY;
+      moved=Math.max(moved, Math.abs(e.clientX-sx)+Math.abs(e.clientY-sy));
+      if(zoom>1){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
     }
   };
-  stage.ontouchend=(e)=>{
-    if(e.touches.length===1){ // saiu um dedo da pinça; o outro continua
-      pinchD=0; const t=e.touches[0]; sx=t.clientX; sy=t.clientY; lx=sx; ly=sy; moved=0; panning=zoom>1; return;
+  const endPointer=(e,cancelled)=>{
+    if(!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    if(pointers.size===1){ // saiu um dedo da pinça: reancora sem salto
+      const p=[...pointers.values()][0]; sx=lx=p.x; sy=ly=p.y; moved=0; pinchD0=0; return;
     }
-    if(e.touches.length>0) return;
-    if(pinched){ pinched=false; pinchD=0; panning=false; return; }
-    const t=e.changedTouches[0]; if(!t) { pinchD=0; panning=false; return; }
-    if(moved<12){
-      // Toque simples: toque duplo alterna 1x <-> 2.5x, centrado no ponto.
+    if(pointers.size>0) return;
+    pinchD0=0; pinchMid=null;
+    if(zoom<1.05 && zoom>1){ animateZoom(1); return; }
+    if(cancelled || hadPinch) return;
+    if(moved<12 && Date.now()-downAt<350){
       const now=Date.now();
-      if(now-lastTap<300){ if(zoom>1) setZoom(1); else setZoom(2.5, t.clientX, t.clientY); lastTap=0; }
+      if(now-lastTap<320){ lastTap=0; if(zoom>1) animateZoom(1); else animateZoom(2.5,e.clientX,e.clientY); }
       else lastTap=now;
     } else if(zoom===1){
-      const dx=t.clientX-sx, dy=t.clientY-sy;
-      if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)){ navViewer(dx<0?1:-1); }
+      const dx=e.clientX-sx, dy=e.clientY-sy;
+      if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)) navViewer(dx<0?1:-1);
     }
-    pinchD=0; panning=false;
   };
+  stage.onpointerup=(e)=>endPointer(e,false);
+  stage.onpointercancel=(e)=>endPointer(e,true);
   // Roda do mouse (navegador/desktop): zoom centrado no cursor.
-  stage.onwheel=(e)=>{ e.preventDefault(); setZoom(zoom*(e.deltaY<0?1.15:0.87), e.clientX, e.clientY); };
+  stage.onwheel=(e)=>{ e.preventDefault(); setZoom(zoom*(e.deltaY<0?1.15:1/1.15), e.clientX, e.clientY); };
 }
 function navViewer(dir){ const list=currentList(); if(!list.length) return; viewerIndex=(viewerIndex+dir+list.length)%list.length; zoom=1; panX=0; panY=0; rot=0; showViewerItem(list); }
 /* Menu ⋮ do visualizador: as ações da antiga barra de baixo vivem nele. */
@@ -1407,9 +1444,9 @@ async function init(){
   });
   $('#btnPrev').onclick=()=>navViewer(-1);
   $('#btnNext').onclick=()=>navViewer(1);
-  $('#btnZoomIn').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom+0.5); };
-  $('#btnZoomOut').onclick=()=>{ const st=$('#stage'); if(st._setZoom) st._setZoom(zoom-0.5); };
-  const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._applyZoom) st._applyZoom(); };
+  $('#btnZoomIn').onclick=()=>{ const st=$('#stage'); if(st._animateZoom) st._animateZoom(Math.min(5,zoom*1.5)); };
+  $('#btnZoomOut').onclick=()=>{ const st=$('#stage'); if(st._animateZoom) st._animateZoom(Math.max(1,zoom/1.5)); };
+  const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._clampPan) st._clampPan(); if(st._applyZoom) st._applyZoom(); };
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
   const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.onclick=()=>{ if(window.LuminaVault) LuminaVault.moveCurrentToVault(); };
   const slidesBtn=$('#btnSlides'); if(slidesBtn) slidesBtn.onclick=()=>toggleSlideshow();
