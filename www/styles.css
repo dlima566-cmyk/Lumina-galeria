@@ -186,7 +186,7 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 .tile .fav{background:rgba(0,0,0,.55);backdrop-filter:blur(4px)}
 .tile.skeleton{background:linear-gradient(110deg,#1F1F1F 40%,#2B2C2D 50%,#1F1F1F 60%);background-size:200% 100%;animation:lum-shimmer 1.2s infinite linear}
 @keyframes lum-shimmer{from{background-position:180% 0}to{background-position:-20% 0}}
-.group-head{font-size:15px;font-weight:700;letter-spacing:-.01em;padding:20px 2px 8px}
+.group-head{font-size:19px;font-weight:800;letter-spacing:-.02em;padding:24px 2px 10px}
 .group-head:first-child{padding-top:6px}
 .empty{padding:64px 24px}
 .empty .big{width:84px;height:84px;margin:0 auto 16px;border-radius:50%;background:#232324;display:flex;align-items:center;justify-content:center;font-size:40px}
@@ -205,3 +205,16 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 .search-chip:active{transform:scale(.96)}
 .btn{transition:transform .1s ease,background .15s ease}
 .btn:active{transform:scale(.97)}
+
+/* 2.4.0 (ajustes do David): nome do app no topo, menu ⋮ no canto,
+   sem carrossel de Memórias, datas de destaque maiores. */
+.titlebar{position:relative;display:flex;align-items:center;gap:10px;padding:14px 0 2px}
+.app-name{flex:1;margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em}
+.titlebar .logo-badge{width:36px;height:36px;font-size:16px}
+.home-menu-btn{flex-shrink:0;width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:var(--text);font-size:22px;display:flex;align-items:center;justify-content:center;transition:background .15s ease,transform .1s ease}
+.home-menu-btn:active{background:#2D2E30;transform:scale(.94)}
+.home-menu{position:absolute;top:56px;right:0;z-index:60;display:none;flex-direction:column;min-width:220px;background:#2D2E30;border:1px solid #3C4043;border-radius:14px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.6)}
+.home-menu.open{display:flex}
+.home-menu-item{background:transparent;border:0;color:#E3E3E3;text-align:left;font-size:14px;padding:12px;border-radius:9px;cursor:pointer}
+.home-menu-item:hover,.home-menu-item:active{background:rgba(255,255,255,.1)}
+.topbar{padding:10px 0 8px}

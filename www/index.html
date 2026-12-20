@@ -18,9 +18,18 @@
 <body>
 <header>
   <div class="wrap">
+    <div class="titlebar">
+      <span class="logo-badge" aria-hidden="true">L</span>
+      <h1 class="app-name">Lumina Galeria</h1>
+      <button class="home-menu-btn" id="btnHomeMenu" aria-label="Mais opções" aria-haspopup="true">⋮</button>
+      <div class="home-menu" id="homeMenu" role="menu" aria-label="Opções do Lumina">
+        <button class="home-menu-item" id="btnMenuRefresh" role="menuitem">↻ Atualizar galeria</button>
+        <button class="home-menu-item" id="btnMenuImport" role="menuitem">📥 Importar arquivos</button>
+        <button class="home-menu-item" id="btnMenuAbout" role="menuitem">ℹ️ Sobre o Lumina</button>
+      </div>
+    </div>
     <div class="topbar">
       <button class="search-pill" id="searchPill" aria-label="Pesquisar no Lumina">🔍 Pesquisar no Lumina</button>
-      <span class="logo-badge" aria-hidden="true">L</span>
     </div>
   </div>
 </header>
@@ -50,10 +59,6 @@
       <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
       <span class="perm-actions"><button class="btn primary" id="btnAllowAll">Permitir todas as fotos</button> <button class="btn" id="btnOpenSettings">Abrir configurações</button></span>
     </div>
-    <section class="memories" id="memories" aria-label="Memórias" hidden>
-      <h2>✨ Memórias</h2>
-      <div class="mem-row" id="memRow"></div>
-    </section>
     <div class="albums" id="albums" hidden></div>
     <section id="grid" aria-label="Grade de mídias"></section>
     <footer class="app-footer" id="appVersion"></footer>

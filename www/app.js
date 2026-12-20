@@ -48,7 +48,6 @@ let selecting = false, selected = new Set();
 let currentTab = 'fotos';
 /* Chave da última montagem das Memórias: só reconstrói quando muda a
    quantidade de itens (evita perder a rolagem da fileira a cada render). */
-let memoriesKey = '';
 let viewerIndex = -1, zoom = 1, panX = 0, panY = 0, rot = 0, lastTap = 0, slideTimer = null;
 let viewerList = null, viewerFromTrash = false; // visualizador aberto da Lixeira: navega só nela e volta para ela
 function currentList(){ return viewerList || visibleItems(); }
@@ -160,62 +159,10 @@ function applySearchChip(el){
   query = q; const s = $('#search'); if(s) s.value = q;
   pageTarget = PAGE_SIZE; render(); switchTab('fotos');
 }
-/* ---------- Memórias (aba Fotos) ----------
-   Grupos de fotos antigas (mais de 30 dias), por mês/ano: "Há 1 ano",
-   "Há 2 anos" ou "Novembro de 2024". Tocar num cartão abre o visualizador
-   na foto de capa. Sem fotos antigas suficientes, a seção fica escondida. */
-function memoriesGroups(){
-  const now = new Date(), cutoff = Date.now() - 30 * 86400000;
-  const groups = new Map();
-  for(const it of items){
-    if(window.LuminaVault && LuminaVault.isVaulted(it.id)) continue;
-    if(!it.date || it.date >= cutoff) continue;
-    const d = new Date(it.date), key = d.getFullYear() + '-' + d.getMonth();
-    if(!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(it);
-  }
-  return [...groups.entries()].map(([key, list])=>{
-    list.sort((a, b)=>b.date - a.date);
-    const d = new Date(list[0].date);
-    const years = now.getFullYear() - d.getFullYear();
-    let label;
-    if(years === 1 && d.getMonth() === now.getMonth()) label = 'Há 1 ano';
-    else if(years > 1 && d.getMonth() === now.getMonth()) label = 'Há ' + years + ' anos';
-    else { const s = d.toLocaleDateString('pt-BR', {month:'long', year:'numeric'}); label = s.charAt(0).toUpperCase() + s.slice(1); }
-    return {label, cover: list[0], count: list.length};
-  }).sort((a, b)=>b.cover.date - a.cover.date).slice(0, 8);
-}
-function renderMemories(){
-  const sec = $('#memories'); if(!sec) return;
-  const key = String(items.length) + ':' + (window.LuminaVault ? LuminaVault.count() : 0);
-  if(key === memoriesKey) return;
-  memoriesKey = key;
-  const groups = memoriesGroups();
-  const row = $('#memRow');
-  if(!groups.length){ sec.hidden = true; if(row) row.innerHTML = ''; return; }
-  sec.hidden = false;
-  row.innerHTML = '';
-  for(const g of groups){
-    const b = document.createElement('button'); b.className = 'memory-card';
-    b.innerHTML = `<span class="mem-cover"></span><span class="mem-info"><span class="mem-label">${esc(g.label)}</span><span class="mem-count">${g.count} ${g.count === 1 ? 'foto' : 'fotos'}</span></span>`;
-    b.onclick = ()=>{
-      setFilter('all'); albumFilter = 'all'; query = '';
-      const s = $('#search'); if(s) s.value = '';
-      pageTarget = PAGE_SIZE; render();
-      const idx = visibleItems().findIndex(x=>x.id === g.cover.id);
-      if(idx >= 0) openViewer(idx);
-    };
-    row.appendChild(b);
-    const cov = b.querySelector('.mem-cover');
-    thumbFor(g.cover).then(src=>{
-      if(!src) return;
-      const img = document.createElement('img'); img.alt = g.label;
-      img.onload = ()=>img.classList.add('loaded');
-      img.src = src; cov.appendChild(img);
-      if(img.complete) img.classList.add('loaded');
-    });
-  }
-}
+/* Memórias: carrossel removido da tela inicial na 2.4.0 (pedido do
+   David — ocupava espaço sem fazer diferença). renderMemories vira
+   no-op para os pontos de chamada continuarem válidos. */
+function renderMemories(){}
 /* ---------- Coleções (aba) ----------
    Cartões de álbum: pastas do sistema (capa = foto mais recente, nome e
    quantidade) + álbuns do usuário + cartão "Novo álbum". Tocar num álbum
@@ -554,6 +501,8 @@ function onAppResume(){
    navegador, o botão voltar do navegador continua funcionando normalmente. */
 let lastBackAt = 0;
 function handleBackButton(){
+  // Menu ⋮ da tela inicial aberto: fecha só o menu.
+  if(isHomeMenuOpen()){ closeHomeMenu(); return; }
   // Overlays das features v2.3.0 (editor, mapa, liberar espaço, duplicadas): fecham antes de qualquer outra ação.
   if(window.LuminaEditor && document.querySelector('.lum-ed-overlay')){ window.LuminaEditor.closeEditor(); return; }
   if(window.LuminaMap && window.LuminaMap.isOpen()){ window.LuminaMap.closeMap(); return; }
@@ -1387,6 +1336,29 @@ function showDetails(it){
   $('#detailsModal').classList.add('open');
 }
 
+/* ---------- Menu ⋮ da tela inicial (2.4.0) ----------
+   Configurações e ações secundárias no canto superior: atualizar a
+   galeria, importar arquivos e Sobre (com a versão). As funções da
+   Biblioteca continuam onde estavam. */
+function isHomeMenuOpen(){ const m=$('#homeMenu'); return !!(m && m.classList.contains('open')); }
+function closeHomeMenu(){ const m=$('#homeMenu'); if(m) m.classList.remove('open'); }
+function setupHomeMenu(){
+  const btn=$('#btnHomeMenu'), menu=$('#homeMenu');
+  if(!btn || !menu) return;
+  btn.onclick=(e)=>{ e.stopPropagation(); menu.classList.toggle('open'); };
+  menu.addEventListener('click',(e)=>{ if(e.target.closest('button')) closeHomeMenu(); });
+  document.addEventListener('click',(e)=>{
+    if(!isHomeMenuOpen()) return;
+    if(e.target.closest('#homeMenu') || e.target.closest('#btnHomeMenu')) return;
+    closeHomeMenu();
+  });
+  const refresh=$('#btnMenuRefresh');
+  if(refresh) refresh.onclick=()=>{ if(isNative()) ensurePermissionsAndScan(); else toast('Atualização automática só no app Android.'); };
+  const imp=$('#btnMenuImport');
+  if(imp) imp.onclick=()=>{ const fi=$('#fileInput'); if(fi) fi.click(); };
+  const about=$('#btnMenuAbout');
+  if(about) about.onclick=()=>toast('Lumina Galeria v' + APP_VERSION);
+}
 /* ---------- Inicialização ---------- */
 async function init(){
   // Importar continua só pelo botão "Importar arquivos" do estado vazio;
@@ -1400,6 +1372,7 @@ async function init(){
   // pílula de busca do topo, que abre a aba Pesquisa com o campo focado.
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
   const pill=$('#searchPill'); if(pill) pill.onclick=()=>switchTab('pesquisa',{focus:true});
+  setupHomeMenu();
   $$('.search-chip').forEach(c=>c.addEventListener('click',()=>applySearchChip(c)));
   const closeTrash=$('#btnCloseTrash'); if(closeTrash) closeTrash.onclick=()=>{ const m=$('#trashModal'); if(m) m.classList.remove('open'); };
   const trashModal=$('#trashModal'); if(trashModal) trashModal.onclick=(e)=>{ if(e.target.id==='trashModal') e.target.classList.remove('open'); };
