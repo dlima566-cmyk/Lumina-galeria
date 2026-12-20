@@ -73,13 +73,16 @@ var CROP_RATIOS = [
 ];
 
 function defaultAdj(){
-  return {rot: 0, flip: false, preset: 'original', bri: 100, con: 100, sat: 100, crop: null};
+  return {rot: 0, flip: false, preset: 'original', bri: 100, con: 100, sat: 100, crop: null, text: null};
   /* crop: null | {ratio:number, ox:number, oy:number} — ox/oy em px da imagem,
-     deslocamento do retângulo de corte em relação ao centro (0 = centrado). */
+     deslocamento do retângulo de corte em relação ao centro (0 = centrado).
+     text: null | {str:string, x:number, y:number} — x/y relativos (0..1)
+     ao quadro final; arrastar na prévia move o texto. */
 }
 function cloneAdj(a){
   return {rot: a.rot, flip: a.flip, preset: a.preset, bri: a.bri, con: a.con, sat: a.sat,
-          crop: a.crop ? {ratio: a.crop.ratio, ox: a.crop.ox, oy: a.crop.oy} : null};
+          crop: a.crop ? {ratio: a.crop.ratio, ox: a.crop.ox, oy: a.crop.oy} : null,
+          text: a.text ? {str: a.text.str, x: a.text.x, y: a.text.y} : null};
 }
 function filterString(adj){
   var parts = [];
@@ -129,6 +132,23 @@ function renderToCanvas(work, adj, target, maxDim){
     -rect.w * scale / 2, -rect.h * scale / 2, rect.w * scale, rect.h * scale);
   ctx.restore();
   try{ ctx.filter = 'none'; }catch(e){}
+  /* Texto sobre a foto (2.5.0): branco com contorno escuro, tamanho
+     proporcional à largura — igual na prévia e no arquivo salvo. */
+  if(adj.text && adj.text.str){
+    var fs = Math.max(14, Math.round(target.width * 0.065));
+    ctx.save();
+    ctx.font = '800 ' + fs + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2, fs / 7);
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillStyle = '#FFFFFF';
+    var tx = (adj.text.x != null ? adj.text.x : 0.5) * target.width;
+    var ty = (adj.text.y != null ? adj.text.y : 0.85) * target.height;
+    ctx.strokeText(adj.text.str, tx, ty);
+    ctx.fillText(adj.text.str, tx, ty);
+    ctx.restore();
+  }
   return true;
 }
 
@@ -261,6 +281,11 @@ function buildEditor(item, img){
           '<label>Contraste <input type="range" min="50" max="150" value="100" data-k="con"><span>100%</span></label>' +
           '<label>Saturação <input type="range" min="0" max="200" value="100" data-k="sat"><span>100%</span></label>' +
         '</div>' +
+        '<div class="lum-ed-label">Melhorar e texto</div>' +
+        '<div class="lum-ed-row">' +
+          '<button class="btn" type="button" data-act="enhance">✨ Melhorar</button>' +
+          '<button class="btn" type="button" data-act="text">T Texto</button>' +
+        '</div>' +
         '<div class="lum-ed-label">Girar, espelhar e cortar</div>' +
         '<div class="lum-ed-row">' +
           '<button class="btn" type="button" data-act="rotate">⟳ Girar 90°</button>' +
@@ -334,6 +359,24 @@ function buildEditor(item, img){
   st.btnUndo = overlay.querySelector('[data-act=undo]');
   st.btnApply = overlay.querySelector('[data-act=apply]');
   st.btnSave = overlay.querySelector('[data-act=save]');
+  overlay.querySelector('[data-act=enhance]').onclick = function(){
+    /* Melhorar com um toque: cores vivas + brilho/contraste suaves. */
+    st.adj.preset = 'vivo'; st.adj.bri = 106; st.adj.con = 112; st.adj.sat = 118;
+    syncPresetButtons(); syncSliders(); renderPreview();
+    safeToast('Foto melhorada. Toque em Salvar para guardar a cópia.');
+  };
+  overlay.querySelector('[data-act=text]').onclick = function(){
+    var cur = st.adj.text ? st.adj.text.str : '';
+    var str = null;
+    try{ str = window.prompt('Texto para colocar na foto (vazio remove):', cur); }catch(e){}
+    if(str === null) return;
+    str = String(str).trim().slice(0, 60);
+    if(!str){ st.adj.text = null; }
+    else if(st.adj.text){ st.adj.text.str = str; }
+    else { st.adj.text = {str: str, x: 0.5, y: 0.85}; }
+    renderPreview();
+    if(st.adj.text) safeToast('Arraste o texto na foto para posicionar.');
+  };
   overlay.querySelector('[data-act=rotate]').onclick = function(){ st.adj.rot = (st.adj.rot + 90) % 360; renderPreview(); };
   overlay.querySelector('[data-act=flip]').onclick = function(){ st.adj.flip = !st.adj.flip; renderPreview(); };
   st.btnUndo.onclick = function(){ doUndo(); };
@@ -343,14 +386,24 @@ function buildEditor(item, img){
   overlay.querySelector('.lum-ed-x').onclick = function(){ closeEditor(); };
   st.btnSave.onclick = function(){ doSave(); };
 
-  /* arraste do corte: 1 dedo (pointer) move a imagem dentro do viewport */
+  /* arraste do corte: 1 dedo (pointer) move a imagem dentro do viewport.
+     Sem corte ativo e com texto na foto, o arraste move o texto. */
   st.stage.addEventListener('pointerdown', function(e){
-    if(!st.adj.crop) return;
+    if(!st.adj.crop && !st.adj.text) return;
     st.drag = {id: e.pointerId, lastX: e.clientX, lastY: e.clientY};
     try{ st.stage.setPointerCapture(e.pointerId); }catch(err){}
   });
   st.stage.addEventListener('pointermove', function(e){
-    if(!st.drag || e.pointerId !== st.drag.id || !st.adj.crop) return;
+    if(!st.drag || e.pointerId !== st.drag.id) return;
+    if(!st.adj.crop){
+      if(!st.adj.text) return;
+      var rEl = st.canvas.getBoundingClientRect();
+      if(!rEl.width || !rEl.height) return;
+      st.adj.text.x = Math.min(0.97, Math.max(0.03, (e.clientX - rEl.left) / rEl.width));
+      st.adj.text.y = Math.min(0.97, Math.max(0.03, (e.clientY - rEl.top) / rEl.height));
+      renderPreview();
+      return;
+    }
     var dx = e.clientX - st.drag.lastX, dy = e.clientY - st.drag.lastY;
     st.drag.lastX = e.clientX; st.drag.lastY = e.clientY;
     var rectEl = st.canvas.getBoundingClientRect();

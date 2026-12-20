@@ -218,3 +218,51 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 .home-menu-item{background:transparent;border:0;color:#E3E3E3;text-align:left;font-size:14px;padding:12px;border-radius:9px;cursor:pointer}
 .home-menu-item:hover,.home-menu-item:active{background:rgba(255,255,255,.1)}
 .topbar{padding:10px 0 8px}
+
+/* ===== 2.5.0 — scrubber de data, coração, corte de vídeo, aba Editar,
+   cor de destaque ===== */
+.nav-item.active .ni-ico{background:color-mix(in srgb, var(--accent) 22%, transparent)}
+/* Cor de destaque no menu ⋮ da tela inicial */
+.home-menu-accent{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid rgba(255,255,255,.08);border-bottom:1px solid rgba(255,255,255,.08)}
+.home-menu-accent span{font-size:14px;color:#E3E3E3}
+.accent-dots{display:flex;gap:10px;flex-wrap:wrap}
+.accent-dot{width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:0;transition:transform .1s ease}
+.accent-dot:active{transform:scale(.9)}
+.accent-dot.active{border-color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.35)}
+/* Rolagem rápida por data */
+#scrubber{position:fixed;right:2px;top:150px;bottom:110px;width:44px;z-index:58;pointer-events:none}
+#scrubber[hidden]{display:none}
+.scrub-handle{position:absolute;right:2px;top:0;width:36px;height:52px;border-radius:999px;background:var(--accent);color:#131314;font-size:18px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,.5);pointer-events:auto;touch-action:none;opacity:0;transition:opacity .25s ease;transform:translateY(-50%)}
+#scrubber.show .scrub-handle{opacity:.92}
+#scrubber.dragging .scrub-handle{opacity:1;transform:translateY(-50%) scale(1.12)}
+.scrub-bubble{position:absolute;right:48px;top:0;transform:translateY(-50%);background:var(--accent);color:#131314;font-size:15px;font-weight:800;padding:10px 16px;border-radius:999px;white-space:nowrap;box-shadow:0 8px 22px rgba(0,0,0,.5);opacity:0;transition:opacity .15s ease}
+#scrubber.dragging .scrub-bubble{opacity:1}
+/* Coração do toque duplo / botão de favorito */
+.v-btn.v-fav{font-size:16px}
+#heartPop{position:fixed;inset:0;z-index:86;display:flex;align-items:center;justify-content:center;font-size:110px;pointer-events:none;text-shadow:0 10px 34px rgba(0,0,0,.6)}
+#heartPop[hidden]{display:none}
+#heartPop.pop{animation:lum-heart .75s ease forwards}
+@keyframes lum-heart{0%{transform:scale(.4);opacity:0}25%{transform:scale(1.15);opacity:1}45%{transform:scale(.95)}70%{transform:scale(1.05);opacity:1}100%{transform:scale(1.1) translateY(-26px);opacity:0}}
+/* Aba Editar */
+.edit-tools{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:4px 0 12px}
+.edit-tool-card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px 10px;display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.edit-tool-card .etc-ico{font-size:24px}
+.edit-tool-card strong{font-size:14px}
+.edit-tool-card small{color:var(--muted);font-size:11px;line-height:1.4}
+.edit-hint{color:var(--muted);font-size:13px;line-height:1.5;margin:0 2px 12px}
+.edit-chips{padding:2px 0 12px}
+#editGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:3px;padding-bottom:40px}
+@media(min-width:700px){#editGrid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+#editGrid .tile img{opacity:0;transition:opacity .3s ease}
+#editGrid .tile img.loaded{opacity:1}
+.edit-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:40px 20px;font-size:14px;line-height:1.6}
+/* Cortar vídeo */
+.trim-card{max-width:560px}
+.trim-card video{width:100%;max-height:44vh;background:#000;border-radius:12px;display:block}
+.trim-times{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;font-weight:700;margin:10px 2px 2px}
+.trim-slider{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;margin-top:10px}
+.trim-slider input{flex:1;accent-color:var(--accent)}
+.trim-audio{display:flex;align-items:center;gap:8px;font-size:14px;margin-top:14px}
+.trim-audio input{width:18px;height:18px;accent-color:var(--accent)}
+.trim-note{margin-top:12px}
+.trim-row{flex-wrap:wrap}

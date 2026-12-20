@@ -25,6 +25,10 @@
       <div class="home-menu" id="homeMenu" role="menu" aria-label="Opções do Lumina">
         <button class="home-menu-item" id="btnMenuRefresh" role="menuitem">↻ Atualizar galeria</button>
         <button class="home-menu-item" id="btnMenuImport" role="menuitem">📥 Importar arquivos</button>
+        <div class="home-menu-accent">
+          <span>🎨 Cor de destaque</span>
+          <div class="accent-dots" id="accentDots" role="group" aria-label="Cor de destaque"></div>
+        </div>
         <button class="home-menu-item" id="btnMenuAbout" role="menuitem">ℹ️ Sobre o Lumina</button>
       </div>
     </div>
@@ -84,6 +88,23 @@
     </div>
   </section>
 
+  <!-- Aba Editar: escolher foto ou vídeo e abrir a ferramenta certa. -->
+  <section class="tab" id="tab-editar" aria-label="Editar">
+    <h2 class="tab-title">Editar</h2>
+    <div class="edit-tools">
+      <div class="edit-tool-card"><span class="etc-ico">✏️</span><strong>Editar foto</strong><small>Filtros, ajustes, corte, texto e Melhorar</small></div>
+      <div class="edit-tool-card"><span class="etc-ico">✂️</span><strong>Cortar vídeo</strong><small>Escolha o começo e o fim, salve uma cópia</small></div>
+      <div class="edit-tool-card"><span class="etc-ico">📸</span><strong>Quadro do vídeo</strong><small>Salve um quadro do vídeo como foto</small></div>
+    </div>
+    <p class="edit-hint">Toque numa foto para editar ou num vídeo para cortar. O original nunca é alterado — sempre salva uma cópia.</p>
+    <div class="filter-chips edit-chips" role="group" aria-label="Filtrar mídia para editar">
+      <button class="filter-chip edit-chip active" data-editfilter="all">Todos</button>
+      <button class="filter-chip edit-chip" data-editfilter="image">Fotos</button>
+      <button class="filter-chip edit-chip" data-editfilter="video">Vídeos</button>
+    </div>
+    <section id="editGrid" aria-label="Mídias recentes para editar"></section>
+  </section>
+
   <!-- Aba Biblioteca: Lixeira, Ocultos, Favoritos e Sobre. -->
   <section class="tab" id="tab-biblioteca" aria-label="Biblioteca">
     <h2 class="tab-title">Biblioteca</h2>
@@ -96,6 +117,7 @@
   <button class="nav-item active" data-tab="fotos" aria-label="Fotos"><span class="ni-ico">🖼️</span><span>Fotos</span></button>
   <button class="nav-item" data-tab="colecoes" aria-label="Coleções"><span class="ni-ico">📁</span><span>Coleções</span></button>
   <button class="nav-item" data-tab="pesquisa" aria-label="Pesquisa"><span class="ni-ico">🔍</span><span>Pesquisa</span></button>
+  <button class="nav-item" data-tab="editar" aria-label="Editar"><span class="ni-ico">✏️</span><span>Editar</span></button>
   <button class="nav-item" data-tab="biblioteca" aria-label="Biblioteca"><span class="ni-ico">📚</span><span>Biblioteca</span></button>
 </nav>
 
@@ -146,6 +168,7 @@
   <div class="v-top">
     <button class="v-btn" id="btnCloseViewer" aria-label="Fechar">✕</button>
     <span class="sp" id="viewerTitle"></span>
+    <button class="v-btn v-fav" id="btnFavHeart" aria-label="Favoritar">🤍</button>
     <button class="v-btn" id="btnZoomOut" aria-label="Diminuir zoom">−</button>
     <button class="v-btn" id="btnZoomIn" aria-label="Aumentar zoom">＋</button>
     <button class="v-btn" id="btnViewerMenu" aria-label="Mais opções" aria-haspopup="true">⋮</button>
@@ -156,6 +179,7 @@
     <button class="v-menu-item" id="btnNext" role="menuitem">Próxima ›</button>
     <button class="v-menu-item" id="btnRotate" role="menuitem">⟳ Girar</button>
     <button class="v-menu-item" id="btnEdit" role="menuitem">✏️ Editar</button>
+    <button class="v-menu-item" id="btnTrim" role="menuitem">✂️ Cortar vídeo</button>
     <button class="v-menu-item" id="btnHide" role="menuitem">🙈 Ocultar</button>
     <button class="v-menu-item" id="btnVault" role="menuitem">🔒 Mover para o cofre</button>
     <button class="v-menu-item" id="btnSlides" role="menuitem">▶ Slides</button>
@@ -164,6 +188,35 @@
     <button class="v-menu-item" id="btnDetails" role="menuitem">Detalhes</button>
     <button class="v-menu-item" id="btnRestore" role="menuitem" style="display:none">↩ Restaurar</button>
     <button class="v-menu-item danger" id="btnDelete" role="menuitem">Excluir</button>
+  </div>
+</div>
+
+<!-- Rolagem rápida por data (estilo Google Fotos): alça na borda direita
+     da grade + bolha com o mês/ano durante o arrasto. -->
+<div id="scrubber" hidden aria-hidden="true">
+  <div class="scrub-bubble" id="scrubBubble"></div>
+  <div class="scrub-handle" id="scrubHandle">↕</div>
+</div>
+
+<!-- Coração animado do toque duplo para favoritar. -->
+<div id="heartPop" hidden aria-hidden="true">❤️</div>
+
+<!-- Cortar vídeo: prévia + início/fim + salvar cópia (original intacto). -->
+<div class="modal" id="trimModal" role="dialog" aria-modal="true" aria-label="Cortar vídeo">
+  <div class="card trim-card">
+    <h3>✂️ Cortar vídeo</h3>
+    <p id="trimName"></p>
+    <video id="trimVideo" controls playsinline preload="metadata"></video>
+    <div class="trim-times"><span id="trimStartLabel">0:00</span><span id="trimDurLabel"></span><span id="trimEndLabel">0:00</span></div>
+    <label class="trim-slider">Início <input type="range" id="trimStart" min="0" max="0" step="0.1" value="0"></label>
+    <label class="trim-slider">Fim <input type="range" id="trimEnd" min="0" max="0" step="0.1" value="0"></label>
+    <label class="trim-audio"><input type="checkbox" id="trimKeepAudio" checked> Manter o áudio</label>
+    <p class="trim-note">Salva uma cópia cortada em Movies/Lumina. O vídeo original não é alterado. O corte começa no quadro-chave mais próximo do início escolhido.</p>
+    <div class="row trim-row">
+      <button class="btn" id="btnTrimFrame">📸 Salvar quadro</button>
+      <button class="btn ghost" id="btnTrimCancel">Cancelar</button>
+      <button class="btn primary" id="btnTrimSave">Salvar cópia</button>
+    </div>
   </div>
 </div>
 

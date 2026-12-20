@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.5.0';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -148,6 +148,8 @@ function switchTab(name, opts){
   $$('.nav-item').forEach(b=>b.classList.toggle('active', b.dataset.tab === name));
   if(name === 'colecoes') renderCollections();
   if(name === 'biblioteca') renderLibrary();
+  if(name === 'editar') renderEditTab();
+  updateScrubberVisibility();
   if(name === 'pesquisa' && opts.focus){ const s = $('#search'); if(s) setTimeout(()=>s.focus(), 50); }
   if(name === 'fotos' && (gridSignature() !== lastGridSignature || !renderedIds.length)) render();
   window.scrollTo(0, tabScroll[name] || 0);
@@ -274,6 +276,77 @@ function dateLabel(ms){
   return s.charAt(0).toUpperCase()+s.slice(1);
 }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+/* ---------- Cor de destaque (2.5.0) ----------
+   Presets no menu ⋮ da tela inicial; aplica na variável CSS --accent
+   (chips, pílula da navegação, scrubber, sliders) e salva no aparelho.
+   O padrão continua o azul #A8C7FA do tema escuro. */
+const ACCENTS = [
+  {id:'azul',    label:'Azul',    value:'#A8C7FA'},
+  {id:'verde',   label:'Verde',   value:'#81C995'},
+  {id:'roxo',    label:'Roxo',    value:'#C58AF9'},
+  {id:'rosa',    label:'Rosa',    value:'#F28BB4'},
+  {id:'laranja', label:'Laranja', value:'#FDBA74'},
+  {id:'amarelo', label:'Amarelo', value:'#FDE047'},
+  {id:'vermelho',label:'Vermelho',value:'#F28B82'},
+];
+let accentId = localStorage.getItem('lumina:accent') || 'azul';
+function applyAccent(id){
+  const a = ACCENTS.find(x=>x.id===id) || ACCENTS[0];
+  accentId = a.id;
+  try{
+    document.documentElement.style.setProperty('--accent', a.value);
+    document.documentElement.style.setProperty('--accent2', a.value);
+    localStorage.setItem('lumina:accent', a.id);
+  }catch(e){}
+  $$('.accent-dot').forEach(d=>d.classList.toggle('active', d.dataset.accent === a.id));
+}
+function renderAccentDots(){
+  const el = $('#accentDots'); if(!el) return;
+  el.innerHTML = '';
+  for(const a of ACCENTS){
+    const b = document.createElement('button');
+    b.className = 'accent-dot' + (a.id===accentId ? ' active' : '');
+    b.dataset.accent = a.id; b.title = a.label;
+    b.setAttribute('aria-label', 'Cor de destaque ' + a.label);
+    b.style.background = a.value;
+    b.onclick = ()=>{ applyAccent(a.id); toast('Cor de destaque: ' + a.label + '.'); };
+    el.appendChild(b);
+  }
+}
+/* ---------- Busca por mês/ano em pt-BR (2.5.0) ----------
+   "dezembro", "2025", "dezembro de 2025", "dezembro 2025", "12/2025"
+   casam com a DATA da mídia, junto da busca por nome/álbum de sempre.
+   Sem acento e sem diferenciar maiúsculas. */
+function normText(s){
+  return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
+}
+const MONTH_NAMES = ['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+function parseDateQuery(q){
+  const s = normText(q);
+  if(!s) return null;
+  let m = s.match(/^(\d{1,2})\/(\d{4})$/);
+  if(m){ const mo = Number(m[1]); if(mo>=1 && mo<=12) return {month: mo-1, year: Number(m[2])}; return null; }
+  m = s.match(/^(\d{4})$/);
+  if(m) return {month: null, year: Number(m[1])};
+  for(let i=0;i<MONTH_NAMES.length;i++){
+    const name = MONTH_NAMES[i];
+    if(s === name) return {month: i, year: null};
+    const mm = s.match(new RegExp('^' + name + '(?:\\s+de)?\\s+(\\d{4})$'));
+    if(mm) return {month: i, year: Number(mm[1])};
+  }
+  return null;
+}
+function matchesQuery(it, q){
+  const dq = parseDateQuery(q);
+  if(dq){
+    const d = new Date(it.date || 0);
+    if(dq.month != null && d.getMonth() !== dq.month) return false;
+    if(dq.year != null && d.getFullYear() !== dq.year) return false;
+    return true;
+  }
+  const nq = normText(q);
+  return normText(it.name).includes(nq) || fmtDate(it.date).toLowerCase().includes(q.toLowerCase()) || normText(it.album).includes(nq);
+}
 
 /* ---------- IndexedDB: arquivos importados ---------- */
 let dbP = null;
@@ -503,6 +576,8 @@ let lastBackAt = 0;
 function handleBackButton(){
   // Menu ⋮ da tela inicial aberto: fecha só o menu.
   if(isHomeMenuOpen()){ closeHomeMenu(); return; }
+  // Cortar vídeo aberto: fecha o corte antes de qualquer outra ação.
+  if(isTrimOpen()){ if(!trimBusy) closeTrim(); return; }
   // Overlays das features v2.3.0 (editor, mapa, liberar espaço, duplicadas): fecham antes de qualquer outra ação.
   if(window.LuminaEditor && document.querySelector('.lum-ed-overlay')){ window.LuminaEditor.closeEditor(); return; }
   if(window.LuminaMap && window.LuminaMap.isOpen()){ window.LuminaMap.closeMap(); return; }
@@ -733,7 +808,7 @@ function visibleItems(){
     if(albumFilter.startsWith('sys:')) list=list.filter(x=>x.album===albumFilter.slice(4));
     else { const al=albums.find(a=>a.id===albumFilter); list = al ? list.filter(x=>al.itemIds.includes(x.id)) : list; }
   }
-  if(query){ const q=query.toLowerCase(); list=list.filter(x=>(x.name||'').toLowerCase().includes(q) || fmtDate(x.date).toLowerCase().includes(q) || (x.album||'').toLowerCase().includes(q)); }
+  if(query){ list=list.filter(x=>matchesQuery(x, query)); }
   const s = {
     'date-desc':(a,b)=>b.date-a.date,'date-asc':(a,b)=>a.date-b.date,
     'name-asc':(a,b)=>(a.name||'').localeCompare(b.name||'','pt-BR'),'name-desc':(a,b)=>(b.name||'').localeCompare(a.name||'','pt-BR'),
@@ -881,8 +956,10 @@ function render(){
   updateSearchCount(list);
   renderMemories();
   lastGridSignature = gridSignature();
+  updateScrubberVisibility();
   if(currentTab === 'colecoes') renderCollections();
   else if(currentTab === 'biblioteca') renderLibrary();
+  else if(currentTab === 'editar') renderEditTab();
 }
 /* Atualiza SÓ o tile afetado (seleção/favorito) — sem reconstruir a grade. */
 function updateTileState(id){
@@ -899,6 +976,285 @@ function updateSelectBar(){
 }
 function toggleSelect(id){ selected.has(id)?selected.delete(id):selected.add(id); updateTileState(id); updateSelectBar(); }
 
+/* ---------- Aba Editar (2.5.0) ----------
+   Escolher uma foto ou vídeo recente e abrir a ferramenta certa:
+   foto -> editor de fotos; vídeo -> cortar vídeo (com salvar quadro).
+   Reaproveita as miniaturas da grade (thumbFor). Cofre/Ocultos/Lixeira
+   ficam fora, como no resto do app. */
+let editFilter = 'all';
+function renderEditTab(){
+  const el = $('#editGrid'); if(!el) return;
+  $$('.edit-chip').forEach(c=>c.classList.toggle('active', c.dataset.editfilter === editFilter));
+  let list = items.slice();
+  if(window.LuminaVault) list = list.filter(x=>!LuminaVault.isVaulted(x.id));
+  list = list.filter(x=>!hidden.has(x.id) && !trashHas(x));
+  if(editFilter !== 'all') list = list.filter(x=>x.type === editFilter);
+  list.sort((a,b)=>b.date-a.date);
+  list = list.slice(0, 120);
+  el.innerHTML = '';
+  if(!list.length){
+    el.innerHTML = '<div class="edit-empty">Nenhuma mídia para editar por aqui ainda.<br>Suas fotos e vídeos aparecem aqui automaticamente.</div>';
+    return;
+  }
+  for(const it of list){
+    const btn = document.createElement('button');
+    btn.className = 'tile'; btn.dataset.id = it.id;
+    btn.setAttribute('aria-label', (it.type==='video' ? 'Cortar vídeo ' : 'Editar foto ') + it.name);
+    btn.innerHTML = `<span class="ph">${it.type==='video'?'🎬':'🖼️'}</span>` +
+      (it.type==='video' ? `<span class="badge">✂️ ${it.duration ? fmtDur(it.duration) : 'Vídeo'}</span>` : `<span class="badge">✏️ Editar</span>`);
+    btn.onclick = ()=>{
+      if(it.type === 'video') openTrim(it);
+      else if(window.LuminaEditor) LuminaEditor.openEditor(it);
+      else toast('Editor de fotos indisponível.');
+    };
+    el.appendChild(btn);
+    thumbFor(it).then(src=>{
+      if(!src || !btn.isConnected) return;
+      const holder = btn.querySelector('.ph'); if(holder) holder.remove();
+      if(btn.querySelector('img')) return;
+      const img = document.createElement('img'); img.loading='lazy'; img.decoding='async'; img.alt = it.name;
+      img.onload = ()=>img.classList.add('loaded');
+      img.src = src;
+      if(img.complete) img.classList.add('loaded');
+      img.onerror = ()=>img.remove();
+      btn.prepend(img);
+    }).catch(()=>{});
+  }
+}
+/* ---------- Rolagem rápida por data (2.5.0) ----------
+   Alça na borda direita da grade de Fotos (ordenada por data): aparece
+   ao rolar, some sozinha; arrastar pula direto para o mês/ano, com a
+   bolha mostrando a data. Fica fora da grade (elemento fixo próprio),
+   então não briga com a rolagem normal, o toque longo nem a pinça. */
+let scrubDragging = false, scrubHideTimer = null, scrubList = [];
+function scrubberEligible(){
+  return currentTab === 'fotos' && (sortKey==='date-desc' || sortKey==='date-asc')
+    && !selecting && visibleItems().length > 60;
+}
+function updateScrubberVisibility(){
+  const el = $('#scrubber'); if(!el) return;
+  if(!scrubberEligible()){ el.hidden = true; el.classList.remove('show','dragging'); scrubDragging = false; }
+}
+function scrubShow(){
+  const el = $('#scrubber'); if(!el || !scrubberEligible()) return;
+  el.hidden = false;
+  positionScrubHandle();
+  el.classList.add('show');
+  clearTimeout(scrubHideTimer);
+  if(!scrubDragging) scrubHideTimer = setTimeout(()=>{ el.classList.remove('show'); }, 1400);
+}
+function scrollFraction(){
+  const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+  return Math.min(1, Math.max(0, (window.scrollY || 0) / max));
+}
+function positionScrubHandle(frac){
+  const el = $('#scrubber'), handle = $('#scrubHandle'), bubble = $('#scrubBubble');
+  if(!el || !handle) return;
+  const f = (frac != null ? frac : scrollFraction());
+  handle.style.top = (f * 100) + '%';
+  if(bubble) bubble.style.top = (f * 100) + '%';
+}
+function scrubMonthLabel(ms){
+  const d = new Date(ms || Date.now());
+  const s = d.toLocaleDateString('pt-BR', {month:'long', year:'numeric'});
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function scrubToFraction(frac){
+  const list = scrubList.length ? scrubList : visibleItems();
+  if(!list.length) return;
+  const idx = Math.min(list.length - 1, Math.max(0, Math.floor(frac * list.length)));
+  const bubble = $('#scrubBubble');
+  if(bubble) bubble.textContent = scrubMonthLabel(list[idx].date);
+  // Garante tiles renderizados até o destino (a grade pagina de 80 em 80).
+  if(idx + PAGE_SIZE > pageTarget){ pageTarget = idx + PAGE_SIZE; appendPage(list); }
+  const tile = grid.querySelector('[data-id="' + list[idx].id + '"]');
+  if(tile){
+    const y = tile.getBoundingClientRect().top + (window.scrollY || 0) - 150;
+    window.scrollTo(0, Math.max(0, y));
+  } else {
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    window.scrollTo(0, frac * max);
+  }
+  positionScrubHandle(frac);
+}
+function setupScrubber(){
+  const el = $('#scrubber'), handle = $('#scrubHandle');
+  if(!el || !handle) return;
+  window.addEventListener('scroll', ()=>{ if(!scrubDragging) scrubShow(); }, {passive:true});
+  const fracFromEvent = (e)=>{
+    const r = el.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)));
+  };
+  handle.addEventListener('pointerdown', (e)=>{
+    if(!scrubberEligible()) return;
+    e.preventDefault();
+    scrubDragging = true;
+    scrubList = visibleItems();
+    el.hidden = false; el.classList.add('show','dragging');
+    clearTimeout(scrubHideTimer);
+    try{ handle.setPointerCapture(e.pointerId); }catch(_){}
+    scrubToFraction(fracFromEvent(e));
+  });
+  handle.addEventListener('pointermove', (e)=>{
+    if(!scrubDragging) return;
+    e.preventDefault();
+    scrubToFraction(fracFromEvent(e));
+  });
+  const endScrub = ()=>{
+    if(!scrubDragging) return;
+    scrubDragging = false; scrubList = [];
+    el.classList.remove('dragging');
+    clearTimeout(scrubHideTimer);
+    scrubHideTimer = setTimeout(()=>{ el.classList.remove('show'); }, 900);
+  };
+  handle.addEventListener('pointerup', endScrub);
+  handle.addEventListener('pointercancel', endScrub);
+}
+/* ---------- Favorito com coração (2.5.0) ----------
+   Toque duplo no visualizador e o botão 🤍/❤️ do topo alternam o
+   favorito (lumina:favs, como sempre) com o coração animado. O zoom
+   continua na pinça e nos botões +/−. */
+function updateFavHeart(it){
+  const b = $('#btnFavHeart'); if(!b) return;
+  const fav = !!(it && favs.has(it.id));
+  b.textContent = fav ? '❤️' : '🤍';
+  b.setAttribute('aria-label', fav ? 'Remover dos favoritos' : 'Favoritar');
+}
+function popHeart(){
+  const h = $('#heartPop'); if(!h) return;
+  h.hidden = false;
+  h.classList.remove('pop');
+  void h.offsetWidth; // reinicia a animação
+  h.classList.add('pop');
+  setTimeout(()=>{ h.hidden = true; h.classList.remove('pop'); }, 780);
+}
+function toggleFavCurrent(animate){
+  const it = currentItem(); if(!it) return;
+  const nowFav = !favs.has(it.id);
+  if(nowFav) favs.add(it.id); else favs.delete(it.id);
+  saveFavs();
+  const fb = $('#btnFav'); if(fb) fb.textContent = nowFav ? '★ Favorito' : '☆ Favorito';
+  updateFavHeart(it);
+  if(animate && nowFav) popHeart();
+  if(filter === 'fav') render(); else updateTileState(it.id);
+}
+/* ---------- Cortar vídeo (2.5.0) ----------
+   Prévia + início/fim; salva CÓPIA via plugin nativo trimVideo
+   (remux MediaExtractor/MediaMuxer, sem recodificar) em Movies/Lumina.
+   Vídeo importado: sem caminho nativo seguro nesta versão — aviso claro.
+   "Salvar quadro" grava o quadro atual da prévia como foto (cópia). */
+let trimItem = null, trimBusy = false;
+function isTrimOpen(){ const m = $('#trimModal'); return !!(m && m.classList.contains('open')); }
+function closeTrim(){
+  const m = $('#trimModal'); if(m) m.classList.remove('open');
+  const v = $('#trimVideo'); if(v){ try{ v.pause(); }catch(e){} v.removeAttribute('src'); try{ v.load(); }catch(e){} }
+  trimItem = null;
+}
+function trimFmt(s){ return fmtDur(Math.max(0, s || 0)) || '0:00'; }
+function syncTrimLabels(){
+  const s = $('#trimStart'), e = $('#trimEnd');
+  if(!s || !e) return;
+  $('#trimStartLabel').textContent = trimFmt(Number(s.value));
+  $('#trimEndLabel').textContent = trimFmt(Number(e.value));
+  $('#trimDurLabel').textContent = 'trecho de ' + trimFmt(Math.max(0, Number(e.value) - Number(s.value)));
+}
+async function openTrim(it){
+  if(!it || it.type !== 'video'){ toast('O corte é só para vídeos.'); return; }
+  trimItem = it;
+  const m = $('#trimModal'); if(!m) return;
+  $('#trimName').textContent = it.name;
+  const v = $('#trimVideo');
+  const s = $('#trimStart'), e = $('#trimEnd');
+  const dur = Number(it.duration) || 0;
+  s.min = 0; e.min = 0; s.step = 0.1; e.step = 0.1;
+  s.max = dur || 0; e.max = dur || 0; s.value = 0; e.value = dur || 0;
+  syncTrimLabels();
+  m.classList.add('open');
+  try{
+    const src = await fullSrc(it);
+    if(trimItem !== it) return;
+    if(src && v){ v.src = src; }
+    if(v){
+      v.onloadedmetadata = ()=>{
+        const d = isFinite(v.duration) ? v.duration : dur;
+        if(d > 0){ s.max = d; e.max = d; if(Number(e.value) <= 0) e.value = d; syncTrimLabels(); }
+      };
+    }
+  }catch(err){ toast('Não foi possível abrir este vídeo para cortar.'); }
+}
+async function saveTrim(){
+  const it = trimItem; if(!it || trimBusy) return;
+  const start = Number($('#trimStart').value) || 0;
+  const end = Number($('#trimEnd').value) || 0;
+  if(end - start < 0.3){ toast('Escolha um trecho de pelo menos 0,3 segundo.'); return; }
+  if(it.source !== 'mediastore' || !it.uri){
+    toast('O corte funciona em vídeos da galeria do aparelho. Este é importado — importe de novo pela galeria para cortar.');
+    return;
+  }
+  const plugin = LuminaMedia();
+  if(!plugin || !plugin.trimVideo){ toast('Corte de vídeo indisponível neste aparelho.'); return; }
+  trimBusy = true;
+  const btn = $('#btnTrimSave');
+  if(btn){ btn.disabled = true; btn.textContent = 'Cortando…'; }
+  try{
+    const base = String(it.name || 'video').replace(/\.[^.]+$/, '') || 'video';
+    const r = await plugin.trimVideo({
+      uri: it.uri,
+      startMs: Math.round(start * 1000),
+      endMs: Math.round(end * 1000),
+      keepAudio: !!($('#trimKeepAudio') && $('#trimKeepAudio').checked),
+      name: base + ' cortado.mp4'
+    });
+    closeTrim();
+    toast('Vídeo cortado salvo em Movies/Lumina' + (r && r.name ? ' (' + r.name + ')' : '') + '.');
+    if(isNative()) ensurePermissionsAndScan();
+    if(currentTab === 'editar') setTimeout(renderEditTab, 800);
+  }catch(err){
+    toast('Não foi possível cortar o vídeo: ' + shareErrMsg(err));
+  } finally {
+    trimBusy = false;
+    if(btn){ btn.disabled = false; btn.textContent = 'Salvar cópia'; }
+  }
+}
+async function saveTrimFrame(){
+  const it = trimItem, v = $('#trimVideo');
+  if(!it || !v || !v.videoWidth){ toast('Espere o vídeo carregar para salvar o quadro.'); return; }
+  try{
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    const dataUrl = c.toDataURL('image/jpeg', 0.92);
+    const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    const base = String(it.name || 'video').replace(/\.[^.]+$/, '') || 'video';
+    const plugin = LuminaMedia();
+    if(plugin && plugin.saveEditedImage){
+      await plugin.saveEditedImage({base64, name: base + ' quadro.jpg'});
+      toast('Quadro salvo como foto em Pictures/Lumina.');
+      if(isNative()) ensurePermissionsAndScan();
+    } else {
+      const a = document.createElement('a'); a.href = dataUrl; a.download = base + ' quadro.jpg'; a.click();
+      toast('Quadro baixado como foto.');
+    }
+  }catch(err){ toast('Não foi possível salvar o quadro: ' + shareErrMsg(err)); }
+}
+function setupTrim(){
+  const s = $('#trimStart'), e = $('#trimEnd'), v = $('#trimVideo');
+  if(s) s.addEventListener('input', ()=>{
+    if(Number(s.value) > Number(e.value) - 0.1) s.value = Math.max(0, Number(e.value) - 0.1);
+    syncTrimLabels();
+    if(v && v.readyState >= 1){ try{ v.currentTime = Number(s.value); }catch(_){} }
+  });
+  if(e) e.addEventListener('input', ()=>{
+    if(Number(e.value) < Number(s.value) + 0.1) e.value = Number(s.value) + 0.1;
+    syncTrimLabels();
+    if(v && v.readyState >= 1){ try{ v.currentTime = Math.max(0, Number(e.value) - 0.05); }catch(_){} }
+  });
+  const cancel = $('#btnTrimCancel'); if(cancel) cancel.onclick = closeTrim;
+  const save = $('#btnTrimSave'); if(save) save.onclick = saveTrim;
+  const frame = $('#btnTrimFrame'); if(frame) frame.onclick = saveTrimFrame;
+  const m = $('#trimModal'); if(m) m.onclick = (ev)=>{ if(ev.target.id === 'trimModal' && !trimBusy) closeTrim(); };
+}
+
 /* ---------- Visualizador ---------- */
 function openViewer(idx, list, fromTrash){
   viewerList = list || null; viewerFromTrash = !!fromTrash;
@@ -911,6 +1267,7 @@ function showViewerItem(list){
   const it=list[viewerIndex]; if(!it) return;
   $('#viewerTitle').textContent = it.name + ' • ' + fmtDate(it.date);
   $('#btnFav').textContent = favs.has(it.id) ? '★ Favorito' : '☆ Favorito';
+  updateFavHeart(it);
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.textContent = hidden.has(it.id) ? '👁 Mostrar' : '🙈 Ocultar';
   // Item da Lixeira: sem "Ocultar" nem "Excluir" (já está na Lixeira);
   // aparece "Restaurar". Compartilhar, Favorito e zoom continuam valendo.
@@ -919,6 +1276,7 @@ function showViewerItem(list){
   const delBtn=$('#btnDelete'); if(delBtn) delBtn.style.display = inTrash ? 'none' : '';
   const resBtn=$('#btnRestore'); if(resBtn) resBtn.style.display = inTrash ? '' : 'none';
   const editBtn=$('#btnEdit'); if(editBtn) editBtn.style.display = (it.type==='video' || inTrash) ? 'none' : '';
+  const trimBtn=$('#btnTrim'); if(trimBtn) trimBtn.style.display = (it.type==='video' && !inTrash) ? '' : 'none';
   const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.style.display = (inTrash || (window.LuminaVault && LuminaVault.isVaulted(it.id))) ? 'none' : '';
   const stage=$('#stage');
   const oldV=stage.querySelector('video'); if(oldV) oldV.pause();
@@ -932,9 +1290,12 @@ function showViewerItem(list){
      transition de .12s brigava com cada atualização da pinça); a
      animação do toque duplo/botões é feita quadro a quadro aqui. */
   const ZMIN=1, ZMAX=5;
+  /* Deslizar para baixo para fechar (2.5.0): deslocamento/escala extras
+     somados à transformação enquanto o dedo arrasta em 1x. */
+  let dismissY=0, dismissScale=1;
   const applyZoom=()=>{
     const el=stage.firstChild; if(!el || !el.style) return;
-    el.style.transform=`translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rot}deg)`;
+    el.style.transform=`translate(${panX}px, ${panY + dismissY}px) scale(${zoom * dismissScale}) rotate(${rot}deg)`;
   };
   stage._applyZoom=applyZoom;
   const clampPan=()=>{
@@ -997,21 +1358,45 @@ function showViewerItem(list){
   });
   // Gestos (Pointer Events, um sistema só): pinça amplia ancorada no
   // ponto entre os dedos e arrasta junto; 1 dedo arrasta quando
-  // ampliado e desliza para trocar de item em 1x; toque duplo alterna
-  // 1x <-> 2.5x no ponto tocado. Segundo dedo cancela o deslize; sair
+  // ampliado; em 1x, deslize horizontal troca de item e deslize para
+  // BAIXO fecha o visualizador (a mídia acompanha o dedo e o fundo
+  // clareia); toque duplo favorita com coração (2.5.0 — o zoom fica na
+  // pinça e nos botões +/−). Segundo dedo cancela deslize/fechar; sair
   // um dedo da pinça reancora o arrasto sem salto; pointercancel é
-  // tratado igual a soltar, nada fica preso.
+  // tratado igual a soltar, nada fica preso. Em vídeo, gestos que
+  // começam na faixa dos controles (embaixo) não fecham nem favoritam.
   const pointers=new Map();
   let sx=0, sy=0, lx=0, ly=0, moved=0, downAt=0, hadPinch=false;
   let pinchD0=0, pinchZoom0=1, pinchMid=null;
+  let axisLock=null; // null | 'h' (trocar item) | 'dismiss' (fechar)
+  let downInControls=false;
+  const viewerEl=$('#viewer');
+  const resetDismiss=(animate)=>{
+    dismissY=0; dismissScale=1;
+    if(viewerEl) viewerEl.style.background='';
+    const el=stage.firstChild;
+    if(el && el.style && animate){
+      el.style.transition='transform .22s ease';
+      applyZoom();
+      setTimeout(()=>{ if(el.style) el.style.transition=''; }, 240);
+    } else applyZoom();
+  };
   const midOf=()=>{ const p=[...pointers.values()]; return {x:(p[0].x+p[1].x)/2, y:(p[0].y+p[1].y)/2}; };
   const distOf=()=>{ const p=[...pointers.values()]; return Math.hypot(p[0].x-p[1].x, p[0].y-p[1].y); };
   stage.onpointerdown=(e)=>{
     if(zoomAnim){ cancelAnimationFrame(zoomAnim); zoomAnim=null; }
     try{ stage.setPointerCapture(e.pointerId); }catch(_){}
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    if(pointers.size===1){ sx=lx=e.clientX; sy=ly=e.clientY; moved=0; downAt=Date.now(); hadPinch=false; }
-    else if(pointers.size===2){ hadPinch=true; pinchD0=distOf(); pinchZoom0=zoom; pinchMid=midOf(); }
+    if(pointers.size===1){
+      sx=lx=e.clientX; sy=ly=e.clientY; moved=0; downAt=Date.now(); hadPinch=false; axisLock=null;
+      const sr=stage.getBoundingClientRect();
+      downInControls = it.type==='video' && e.clientY > sr.bottom - 72;
+    }
+    else if(pointers.size===2){
+      hadPinch=true; pinchD0=distOf(); pinchZoom0=zoom; pinchMid=midOf();
+      if(axisLock==='dismiss') resetDismiss(false);
+      axisLock=null;
+    }
   };
   stage.onpointermove=(e)=>{
     if(!pointers.has(e.pointerId)) return;
@@ -1025,21 +1410,46 @@ function showViewerItem(list){
       const dx=e.clientX-lx, dy=e.clientY-ly; lx=e.clientX; ly=e.clientY;
       moved=Math.max(moved, Math.abs(e.clientX-sx)+Math.abs(e.clientY-sy));
       if(zoom>1){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
+      else if(!downInControls){
+        const tx=e.clientX-sx, ty=e.clientY-sy;
+        if(!axisLock && Math.max(Math.abs(tx),Math.abs(ty))>14){
+          axisLock = (ty>0 && Math.abs(ty)>Math.abs(tx)) ? 'dismiss' : 'h';
+        }
+        if(axisLock==='dismiss'){
+          e.preventDefault();
+          dismissY=Math.max(0, ty);
+          dismissScale=Math.max(.82, 1 - dismissY/1400);
+          if(viewerEl) viewerEl.style.background='rgba(0,0,0,'+Math.max(.25, 1 - dismissY/420)+')';
+          applyZoom();
+        }
+      }
     }
   };
   const endPointer=(e,cancelled)=>{
     if(!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if(pointers.size===1){ // saiu um dedo da pinça: reancora sem salto
-      const p=[...pointers.values()][0]; sx=lx=p.x; sy=ly=p.y; moved=0; pinchD0=0; return;
+      const p=[...pointers.values()][0]; sx=lx=p.x; sy=ly=p.y; moved=0; pinchD0=0; axisLock=null; return;
     }
     if(pointers.size>0) return;
     pinchD0=0; pinchMid=null;
+    const wasDismiss = axisLock==='dismiss';
+    axisLock=null;
+    if(wasDismiss){
+      const dy=e.clientY-sy;
+      const vel = dy / Math.max(1, Date.now()-downAt);
+      if(!cancelled && (dy>110 || (dy>48 && vel>0.55))){
+        resetDismiss(false);
+        closeViewer();
+      } else resetDismiss(true);
+      return;
+    }
     if(zoom<1.05 && zoom>1){ animateZoom(1); return; }
     if(cancelled || hadPinch) return;
     if(moved<12 && Date.now()-downAt<350){
+      if(downInControls) return;
       const now=Date.now();
-      if(now-lastTap<320){ lastTap=0; if(zoom>1) animateZoom(1); else animateZoom(2.5,e.clientX,e.clientY); }
+      if(now-lastTap<320){ lastTap=0; toggleFavCurrent(true); }
       else lastTap=now;
     } else if(zoom===1){
       const dx=e.clientX-sx, dy=e.clientY-sy;
@@ -1056,7 +1466,7 @@ function navViewer(dir){ const list=currentList(); if(!list.length) return; view
 function isViewerMenuOpen(){ const m=$('#viewerMenu'); return !!(m && m.classList.contains('open')); }
 function closeViewerMenu(){ const m=$('#viewerMenu'); if(m) m.classList.remove('open'); }
 function toggleViewerMenu(e){ if(e) e.stopPropagation(); const m=$('#viewerMenu'); if(m) m.classList.toggle('open'); }
-function closeViewer(){ closeViewerMenu(); stopSlideshow(); $('#viewer').classList.remove('open'); document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); const fromTrash=viewerFromTrash; viewerFromTrash=false; viewerList=null; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } }
+function closeViewer(){ closeViewerMenu(); stopSlideshow(); const ve=$('#viewer'); ve.classList.remove('open'); ve.style.background=''; document.body.style.overflow=''; const v=$('#stage video'); if(v) v.pause(); const fromTrash=viewerFromTrash; viewerFromTrash=false; viewerList=null; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } }
 /* ---------- Apresentação de slides ---------- */
 function stopSlideshow(){ if(slideTimer){ clearInterval(slideTimer); slideTimer=null; } const b=$('#btnSlides'); if(b) b.textContent='▶ Slides'; }
 function toggleSlideshow(){
@@ -1386,7 +1796,7 @@ function setupHomeMenu(){
   const btn=$('#btnHomeMenu'), menu=$('#homeMenu');
   if(!btn || !menu) return;
   btn.onclick=(e)=>{ e.stopPropagation(); menu.classList.toggle('open'); };
-  menu.addEventListener('click',(e)=>{ if(e.target.closest('button')) closeHomeMenu(); });
+  menu.addEventListener('click',(e)=>{ if(e.target.closest('.accent-dot')) return; if(e.target.closest('button')) closeHomeMenu(); });
   document.addEventListener('click',(e)=>{
     if(!isHomeMenuOpen()) return;
     if(e.target.closest('#homeMenu') || e.target.closest('#btnHomeMenu')) return;
@@ -1413,6 +1823,11 @@ async function init(){
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
   const pill=$('#searchPill'); if(pill) pill.onclick=()=>switchTab('pesquisa',{focus:true});
   setupHomeMenu();
+  renderAccentDots();
+  applyAccent(accentId);
+  setupScrubber();
+  setupTrim();
+  $$('.edit-chip').forEach(c=>c.addEventListener('click',()=>{ editFilter=c.dataset.editfilter; renderEditTab(); }));
   $$('.search-chip').forEach(c=>c.addEventListener('click',()=>applySearchChip(c)));
   const closeTrash=$('#btnCloseTrash'); if(closeTrash) closeTrash.onclick=()=>{ const m=$('#trashModal'); if(m) m.classList.remove('open'); };
   const trashModal=$('#trashModal'); if(trashModal) trashModal.onclick=(e)=>{ if(e.target.id==='trashModal') e.target.classList.remove('open'); };
@@ -1453,7 +1868,9 @@ async function init(){
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
   const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.onclick=()=>{ if(window.LuminaVault) LuminaVault.moveCurrentToVault(); };
   const slidesBtn=$('#btnSlides'); if(slidesBtn) slidesBtn.onclick=()=>toggleSlideshow();
-  $('#btnFav').onclick=()=>{ const it=currentItem(); if(!it) return; favs.has(it.id)?favs.delete(it.id):favs.add(it.id); saveFavs(); showViewerItem(); if(filter==='fav') render(); else updateTileState(it.id); };
+  $('#btnFav').onclick=()=>toggleFavCurrent(true);
+  const heartBtn=$('#btnFavHeart'); if(heartBtn) heartBtn.onclick=()=>toggleFavCurrent(true);
+  const trimBtn=$('#btnTrim'); if(trimBtn) trimBtn.onclick=()=>{ const it=currentItem(); if(it) openTrim(it); };
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };

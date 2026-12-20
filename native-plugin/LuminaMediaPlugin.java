@@ -13,7 +13,11 @@ import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaMuxer;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -39,6 +43,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -624,6 +631,160 @@ public class LuminaMediaPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Não foi possível salvar a imagem editada: " + e.getMessage());
         }
+    }
+
+    /**
+     * Cortar vídeo (v2.5.0): remux sem recodificar (MediaExtractor ->
+     * MediaMuxer) do trecho [startMs, endMs] para uma CÓPIA nova em
+     * Movies/Lumina. O original nunca é alterado. Recebe
+     * {uri, startMs, endMs, keepAudio, name}; resolve {uri, name}.
+     * O corte começa no quadro-chave anterior ao início pedido (limite
+     * do remux sem recodificar) — o JS avisa isso na tela. Formatos que
+     * o muxer MP4 não aceita (ex.: vídeo não-H.264) rejeitam com o
+     * motivo, sem salvar arquivo quebrado. Roda em thread própria para
+     * não travar a ponte do Capacitor em vídeos longos.
+     */
+    @PluginMethod
+    public void trimVideo(final PluginCall call) {
+        final String uriStr = call.getString("uri");
+        final long startMs = call.getLong("startMs", 0L);
+        final long endMs = call.getLong("endMs", 0L);
+        final boolean keepAudio = Boolean.TRUE.equals(call.getBoolean("keepAudio", true));
+        String name = call.getString("name");
+        if (uriStr == null || uriStr.isEmpty()) { call.reject("uri ausente"); return; }
+        if (endMs <= startMs) { call.reject("Trecho inválido: o fim precisa ser depois do início"); return; }
+        if (name == null || name.trim().isEmpty()) name = "Lumina cortado " + System.currentTimeMillis() + ".mp4";
+        String safe = sanitizeShareName(name);
+        int dot = safe.lastIndexOf('.');
+        if (dot > 0 && safe.length() - dot <= 5) safe = safe.substring(0, dot) + ".mp4";
+        else safe = safe + ".mp4";
+        final String outName = safe;
+        new Thread(() -> {
+            MediaExtractor extractor = new MediaExtractor();
+            MediaMuxer muxer = null;
+            File tmp = null;
+            try {
+                Uri uri = Uri.parse(uriStr);
+                extractor.setDataSource(getContext(), uri, null);
+                int trackCount = extractor.getTrackCount();
+                Map<Integer, Integer> trackMap = new HashMap<>();
+                int rotation = 0;
+                // Primeiro descobre as trilhas; o muxer só é criado depois,
+                // já sabendo se há vídeo (sem vídeo não há o que cortar).
+                java.util.List<Integer> wanted = new ArrayList<>();
+                boolean hasVideo = false;
+                for (int i = 0; i < trackCount; i++) {
+                    MediaFormat format = extractor.getTrackFormat(i);
+                    String mime = format.getString(MediaFormat.KEY_MIME);
+                    if (mime == null) continue;
+                    if (mime.startsWith("video/")) { wanted.add(i); hasVideo = true; }
+                    else if (mime.startsWith("audio/") && keepAudio) wanted.add(i);
+                }
+                if (!hasVideo) { call.reject("Este arquivo não tem trilha de vídeo para cortar"); return; }
+                tmp = new File(getContext().getCacheDir(), "lumina-trim-" + System.currentTimeMillis() + ".mp4");
+                muxer = new MediaMuxer(tmp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                for (int i : wanted) {
+                    MediaFormat format = extractor.getTrackFormat(i);
+                    if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+                        rotation = format.getInteger(MediaFormat.KEY_ROTATION);
+                    }
+                    int muxTrack = muxer.addTrack(format);
+                    trackMap.put(i, muxTrack);
+                    extractor.selectTrack(i);
+                }
+                if (rotation != 0) muxer.setOrientationHint(rotation);
+                long startUs = Math.max(0, startMs * 1000L);
+                long endUs = endMs * 1000L;
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                muxer.start();
+                ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                long offsetUs = -1;
+                int written = 0;
+                while (true) {
+                    int track = extractor.getSampleTrackIndex();
+                    if (track < 0) break;
+                    long sampleTime = extractor.getSampleTime();
+                    if (sampleTime > endUs) break;
+                    Integer muxTrack = trackMap.get(track);
+                    if (muxTrack == null) { extractor.advance(); continue; }
+                    buffer.clear();
+                    int size = extractor.readSampleData(buffer, 0);
+                    if (size < 0) break;
+                    if (offsetUs < 0) offsetUs = sampleTime;
+                    info.offset = 0;
+                    info.size = size;
+                    info.presentationTimeUs = Math.max(0, sampleTime - offsetUs);
+                    int flags = extractor.getSampleFlags();
+                    info.flags = (flags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                            ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                    muxer.writeSampleData(muxTrack, buffer, info);
+                    written++;
+                    extractor.advance();
+                }
+                try { muxer.stop(); } catch (Exception ignored) {}
+                muxer.release(); muxer = null;
+                if (written == 0 || tmp.length() == 0) {
+                    call.reject("Nenhum trecho foi cortado (início depois do fim do vídeo?)");
+                    return;
+                }
+                Uri savedUri = saveVideoCopy(tmp, outName);
+                JSObject ret = new JSObject();
+                ret.put("uri", savedUri.toString());
+                ret.put("name", outName);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Não foi possível cortar o vídeo: " + e.getMessage());
+            } finally {
+                try { extractor.release(); } catch (Exception ignored) {}
+                if (muxer != null) { try { muxer.release(); } catch (Exception ignored) {} }
+                if (tmp != null && tmp.exists()) { try { tmp.delete(); } catch (Exception ignored) {} }
+            }
+        }, "lumina-trim").start();
+    }
+
+    /** Copia o MP4 cortado para Movies/Lumina via MediaStore (API 29+,
+     *  com IS_PENDING) ou arquivo direto + MediaScanner (API < 29). */
+    private Uri saveVideoCopy(File src, String name) throws Exception {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/Lumina");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            ContentResolver cr = getContext().getContentResolver();
+            Uri uri = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new Exception("MediaStore recusou o vídeo cortado");
+            try (InputStream in = new FileInputStream(src);
+                 OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new Exception("Não foi possível escrever o vídeo cortado");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            } catch (Exception e) {
+                try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+                throw e;
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(uri, values, null, null);
+            return uri;
+        }
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Lumina");
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("Não foi possível criar a pasta Lumina em Movies");
+        File file = new File(dir, name);
+        int n = 1;
+        while (file.exists()) {
+            file = new File(dir, name.substring(0, name.length() - 4) + "-" + (n++) + ".mp4");
+        }
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(file)) {
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+        }
+        MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{"video/mp4"}, null);
+        return Uri.fromFile(file);
     }
 
     /**
