@@ -20,6 +20,7 @@
   <div class="wrap">
     <div class="topbar">
       <button class="search-pill" id="searchPill" aria-label="Pesquisar no Lumina">🔍 Pesquisar no Lumina</button>
+      <span class="logo-badge" aria-hidden="true">L</span>
     </div>
   </div>
 </header>
@@ -28,13 +29,12 @@
   <!-- Aba Fotos: grade atual, com a busca em pílula e as Memórias no topo. -->
   <section class="tab active" id="tab-fotos" aria-label="Fotos">
     <div class="toolbar">
-      <select id="filter" aria-label="Filtrar mídia">
-        <option value="all">Todos</option>
-        <option value="image">Fotos</option>
-        <option value="video">Vídeos</option>
-        <option value="fav">Favoritos</option>
-        <option value="hidden">Ocultos</option>
-      </select>
+      <div class="filter-chips" role="group" aria-label="Filtrar mídia">
+        <button class="filter-chip active" data-filter="all">Todos</button>
+        <button class="filter-chip" data-filter="image">Fotos</button>
+        <button class="filter-chip" data-filter="video">Vídeos</button>
+        <button class="filter-chip" data-filter="fav">⭐ Favoritos</button>
+      </div>
       <select id="sort" aria-label="Ordenar">
         <option value="date-desc">Mais recentes</option>
         <option value="date-asc">Mais antigas</option>
@@ -45,16 +45,16 @@
       </select>
       <span class="count" id="count"></span>
     </div>
-    <p class="hint" id="sourceHint">Carregando todas as fotos e vídeos do aparelho automaticamente…</p>
+    <p class="hint" id="sourceHint" hidden></p>
     <div class="perm-banner" id="permBanner" hidden>
       <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
       <span class="perm-actions"><button class="btn primary" id="btnAllowAll">Permitir todas as fotos</button> <button class="btn" id="btnOpenSettings">Abrir configurações</button></span>
     </div>
     <section class="memories" id="memories" aria-label="Memórias" hidden>
-      <h2>Memórias</h2>
+      <h2>✨ Memórias</h2>
       <div class="mem-row" id="memRow"></div>
     </section>
-    <div class="albums" id="albums"></div>
+    <div class="albums" id="albums" hidden></div>
     <section id="grid" aria-label="Grade de mídias"></section>
     <footer class="app-footer" id="appVersion"></footer>
   </section>
