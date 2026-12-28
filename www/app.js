@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.6.0';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -43,6 +43,7 @@ function trashHas(it){ return trash.some(t=>t.id===it.id || (it.uri && t.uri && 
 let hidden = new Set(JSON.parse(localStorage.getItem('lumina:hidden') || '[]'));
 function saveHidden(){ localStorage.setItem('lumina:hidden', JSON.stringify([...hidden])); }
 let filter = 'all', albumFilter = 'all', query = '', sortKey = 'date-desc';
+let originFilter = 'all'; // 2.6.0: '' | camera | whatsapp | prints | downloads
 let selecting = false, selected = new Set();
 /* Aba atual da navegação inferior: 'fotos' | 'colecoes' | 'pesquisa' | 'biblioteca'. */
 let currentTab = 'fotos';
@@ -128,13 +129,13 @@ function saveCachedIndex(){
    Biblioteca); nesse caso nenhum chip fica ativo. */
 function setFilter(f){
   filter = f;
-  $$('.filter-chip').forEach(c=>c.classList.toggle('active', c.dataset.filter === f));
+  $$('.filter-chip[data-filter]').forEach(c=>c.classList.toggle('active', c.dataset.filter === f));
 }
 /* Assinatura do que a grade mostra: voltar para a aba Fotos sem nada ter
    mudado não reconstrói a grade (mais rápido e mantém a rolagem). */
 let lastGridSignature = '';
 function gridSignature(){
-  return [items.length, filter, albumFilter, query, sortKey, favs.size, hidden.size,
+  return [items.length, filter, albumFilter, originFilter, query, sortKey, favs.size, hidden.size,
     trash.length, selecting ? selected.size : -1,
     window.LuminaVault ? LuminaVault.count() : 0].join('|');
 }
@@ -840,6 +841,7 @@ function visibleItems(){
   if(filter==='image') list=list.filter(x=>x.type==='image');
   if(filter==='video') list=list.filter(x=>x.type==='video');
   if(filter==='fav') list=list.filter(x=>favs.has(x.id));
+  if(originFilter!=='all') list=list.filter(x=>classifyOrigin(x)===originFilter);
   if(albumFilter!=='all'){
     if(albumFilter.startsWith('sys:')) list=list.filter(x=>x.album===albumFilter.slice(4));
     else { const al=albums.find(a=>a.id===albumFilter); list = al ? list.filter(x=>al.itemIds.includes(x.id)) : list; }
@@ -901,7 +903,7 @@ function removeSentinel(){
 }
 function updateCounts(list){
   list = list || visibleItems();
-  const contextual = filter !== 'all' || albumFilter !== 'all' || !!query;
+  const contextual = filter !== 'all' || albumFilter !== 'all' || originFilter !== 'all' || !!query;
   countEl.textContent = contextual
     ? list.length + (list.length===1?' item':' itens')
     : '';
@@ -919,6 +921,161 @@ function renderAlbums(){
   const b = $('#btnClearAlbum');
   if(b) b.onclick = ()=>{ albumFilter = 'all'; pageTarget = PAGE_SIZE; render(); };
 }
+
+/* ---------- Filtros por origem (2.6.0) ----------
+   Classifica pelo caminho/pasta (path do MediaStore), pelo álbum
+   (bucket) e, por último, pelo nome do arquivo. Combina com os chips
+   Todos/Fotos/Vídeos/Favoritos: é um filtro a mais, não substitui. */
+const ORIGINS = [
+  {id:'camera', label:'📷 Câmera'},
+  {id:'whatsapp', label:'💬 WhatsApp'},
+  {id:'prints', label:'🖼️ Prints'},
+  {id:'downloads', label:'⬇️ Downloads'}
+];
+function classifyOrigin(it){
+  const text = ((it.path||'') + '/' + (it.album||'') + '/' + (it.name||'')).toLowerCase();
+  if(text.includes('whatsapp')) return 'whatsapp';
+  if(/screenshot|screen shot|captura de tela|prints?\//.test(text) || (it.album||'').toLowerCase()==='screenshots') return 'prints';
+  if(/(^|\/)downloads?(\/|$)/.test(text)) return 'downloads';
+  if(/dcim\/camera/.test(text) || /^(câmera|camera)$/i.test(it.album||'') ||
+     /^(img_|vid_|pxl_|dsc_|dscn)/i.test(it.name||'')) return 'camera';
+  return 'outros';
+}
+function renderOriginChips(){
+  const el = $('#originChips'); if(!el) return;
+  const counts = {};
+  for(const it of items){
+    if(window.LuminaVault && LuminaVault.isVaulted(it.id)) continue;
+    if(hidden.has(it.id)) continue;
+    const o = classifyOrigin(it);
+    counts[o] = (counts[o]||0) + 1;
+  }
+  el.innerHTML = '';
+  let any = false;
+  for(const o of ORIGINS){
+    const n = counts[o.id] || 0;
+    if(!n && originFilter !== o.id) continue; // só origens que têm itens
+    any = true;
+    const b = document.createElement('button');
+    b.className = 'filter-chip origin-chip' + (originFilter===o.id ? ' active' : '');
+    b.dataset.origin = o.id;
+    b.textContent = o.label + ' · ' + n;
+    b.setAttribute('aria-pressed', originFilter===o.id ? 'true' : 'false');
+    b.onclick = ()=>{
+      originFilter = (originFilter===o.id) ? 'all' : o.id; // tocar de novo limpa
+      pageTarget = PAGE_SIZE; render();
+    };
+    el.appendChild(b);
+  }
+  el.hidden = !any;
+}
+
+/* ---------- Espiar sem abrir + selecionar arrastando (2.6.0) ----------
+   Um gesto só, sem conflito:
+   - Segurar o dedo (~380ms) num item mostra a PRÉVIA grande por cima
+     (foto ou vídeo tocando). Soltou sem arrastar: a prévia fecha e
+     nada mais acontece (não abre o visualizador, não seleciona).
+   - Arrastar ENQUANTO segura: a prévia fecha e entra em seleção,
+     marcando os itens por onde o dedo passa. Voltar arrastando por
+     cima de um item já marcado neste arrasto desmarca ele de novo.
+     Soltar mantém o modo seleção (barra de ações aparece).
+   - Já em modo seleção: arrastar marca/desmarca direto, sem prévia;
+     toque simples continua alternando item a item.
+   - Rolar a grade (mover o dedo antes de segurar) nunca dispara
+     prévia nem seleção. Perto das bordas, o arrasto de seleção rola
+     a grade sozinho (auto-scroll). */
+let peekEl = null, peekItemId = null;
+function ensurePeek(){
+  if(peekEl) return peekEl;
+  peekEl = document.createElement('div');
+  peekEl.id = 'peekOverlay'; peekEl.hidden = true;
+  peekEl.setAttribute('aria-hidden','true');
+  peekEl.innerHTML = '<div class="peek-card"><div class="peek-media"></div><div class="peek-name"></div><div class="peek-hint">Arraste para selecionar · solte para fechar</div></div>';
+  document.body.appendChild(peekEl);
+  return peekEl;
+}
+function showPeek(it){
+  const el = ensurePeek();
+  peekItemId = it.id;
+  el.querySelector('.peek-name').textContent = it.name || '';
+  const media = el.querySelector('.peek-media');
+  media.innerHTML = '';
+  el.hidden = false;
+  requestAnimationFrame(()=>el.classList.add('show'));
+  if(navigator.vibrate) navigator.vibrate(15);
+  fullSrc(it).then(src=>{
+    if(peekItemId !== it.id || el.hidden) return;
+    if(it.type === 'video'){
+      const v = document.createElement('video');
+      v.src = src || ''; v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+      media.appendChild(v);
+      const p = v.play(); if(p && p.catch) p.catch(()=>{});
+    } else {
+      const img = document.createElement('img');
+      img.src = src || ''; img.alt = it.name || '';
+      media.appendChild(img);
+    }
+  }).catch(()=>{});
+}
+function hidePeek(){
+  if(!peekEl) return;
+  peekItemId = null;
+  peekEl.classList.remove('show');
+  peekEl.hidden = true;
+  const v = peekEl.querySelector('video'); if(v) v.pause();
+  const media = peekEl.querySelector('.peek-media'); if(media) media.innerHTML = '';
+}
+function isPeekOpen(){ return !!(peekEl && !peekEl.hidden); }
+/* Sessão de arrasto de seleção: prev guarda o estado de cada item
+   tocado antes do arrasto, para voltar arrastando restaurar. */
+let dragSel = null; // {target:boolean, prev:Map, lastId, pointerId, scrollDir, scrollTimer}
+let suppressTileClickUntil = 0;
+function dragSelApply(id){
+  if(!dragSel || id === dragSel.lastId) return;
+  dragSel.lastId = id;
+  if(dragSel.prev.has(id)){
+    // Voltou por cima: restaura o estado anterior ao arrasto.
+    const was = dragSel.prev.get(id);
+    dragSel.prev.delete(id);
+    if(was) selected.add(id); else selected.delete(id);
+  } else {
+    dragSel.prev.set(id, selected.has(id));
+    if(dragSel.target) selected.add(id); else selected.delete(id);
+  }
+  updateTileState(id); updateSelectBar();
+}
+function dragSelStart(anchorId, pointerId){
+  selecting = true;
+  dragSel = {target: !selected.has(anchorId), prev: new Map(), lastId: null,
+             pointerId, scrollDir: 0, scrollTimer: null};
+  dragSelApply(anchorId);
+  updateSelectBar();
+}
+function dragSelMove(x, y){
+  if(!dragSel) return;
+  let tile = null;
+  try{
+    const el = document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    tile = el && el.closest ? el.closest('.tile[data-id]') : null;
+  }catch(e){}
+  if(tile && grid.contains(tile)) dragSelApply(tile.dataset.id);
+  // Auto-scroll perto das bordas enquanto arrasta selecionando.
+  const edge = 72, h = window.innerHeight || 0;
+  dragSel.scrollDir = y < edge ? -1 : (h && y > h - edge ? 1 : 0);
+  if(dragSel.scrollDir && !dragSel.scrollTimer){
+    dragSel.scrollTimer = setInterval(()=>{
+      if(!dragSel || !dragSel.scrollDir) return;
+      window.scrollBy(0, dragSel.scrollDir * 14);
+    }, 30);
+  }
+}
+function dragSelEnd(){
+  if(!dragSel) return;
+  if(dragSel.scrollTimer) clearInterval(dragSel.scrollTimer);
+  dragSel = null;
+  suppressTileClickUntil = Date.now() + 400; // o clique do soltar não alterna de novo
+  updateSelectBar();
+}
 /* Cria um tile da grade (sem montar a grade inteira). */
 function makeTile(it, idx){
   const btn=document.createElement('button');
@@ -930,16 +1087,58 @@ function makeTile(it, idx){
     `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
   // Índice calculado na hora do toque: com o diff da grade (2.5.2) um tile
   // reaproveitado pode mudar de posição quando entra/sai um item.
-  btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { const cur=visibleItems().findIndex(x=>x.id===it.id); openViewer(cur>=0?cur:idx); } };
-  // Segurar na imagem (~450ms, sem mover o dedo) marca/desmarca o item.
-  // Mover o dedo mais de ~12px cancela: rolar a grade nunca marca sem querer.
-  let lpTimer=null, lpFired=false, lpX=0, lpY=0;
+  btn.onclick=()=>{
+    if(lpFired){ lpFired=false; return; }
+    if(Date.now() < suppressTileClickUntil) return;
+    if(selecting){ toggleSelect(it.id); }
+    else { const cur=visibleItems().findIndex(x=>x.id===it.id); openViewer(cur>=0?cur:idx); }
+  };
+  // Segurar (~380ms) espia; arrastar segurando seleciona (ver bloco
+  // "Espiar sem abrir + selecionar arrastando"). Mover antes de
+  // segurar cancela: rolar a grade nunca espia nem marca.
+  let lpTimer=null, lpFired=false, lpX=0, lpY=0, peeking=false, dragMoved=false;
   const cancelLp=()=>{ clearTimeout(lpTimer); lpTimer=null; btn.classList.remove('pressing'); };
-  btn.addEventListener('pointerdown',(e)=>{ lpFired=false; lpX=e.clientX; lpY=e.clientY; clearTimeout(lpTimer); btn.classList.add('pressing'); lpTimer=setTimeout(()=>{ if(window.__luminaGridPinch){ lpTimer=null; btn.classList.remove('pressing'); return; } lpTimer=null; btn.classList.remove('pressing'); if(navigator.vibrate) navigator.vibrate(15); lpFired=true; if(!selecting) selecting=true; toggleSelect(it.id); },450); });
-  btn.addEventListener('pointermove',(e)=>{ if(lpTimer && (Math.abs(e.clientX-lpX)>12 || Math.abs(e.clientY-lpY)>12)) cancelLp(); });
-  btn.addEventListener('pointerup',cancelLp);
-  btn.addEventListener('pointerleave',cancelLp);
-  btn.addEventListener('pointercancel',cancelLp);
+  btn.addEventListener('pointerdown',(e)=>{
+    if(window.__luminaGridPinch) return;
+    lpFired=false; peeking=false; dragMoved=false;
+    lpX=e.clientX; lpY=e.clientY; clearTimeout(lpTimer);
+    btn.classList.add('pressing');
+    if(selecting) return; // em seleção, arrastar marca direto (sem prévia)
+    lpTimer=setTimeout(()=>{
+      lpTimer=null; btn.classList.remove('pressing');
+      if(window.__luminaGridPinch) return;
+      lpFired=true; peeking=true; showPeek(it);
+    },380);
+  });
+  btn.addEventListener('pointermove',(e)=>{
+    const moved = Math.abs(e.clientX-lpX) + Math.abs(e.clientY-lpY);
+    if(lpTimer && moved>12) cancelLp(); // começou a rolar: sem prévia/seleção
+    if(peeking && moved>16){
+      // Arrastou segurando: fecha a prévia e entra selecionando.
+      peeking=false; hidePeek(); dragMoved=true;
+      dragSelStart(it.id, e.pointerId);
+      dragSelMove(e.clientX, e.clientY);
+      e.preventDefault();
+    } else if(dragSel && dragSel.pointerId===e.pointerId){
+      dragMoved=true;
+      dragSelMove(e.clientX, e.clientY);
+      e.preventDefault();
+    } else if(selecting && !dragSel && moved>16){
+      // Já em seleção: arrastar marca/desmarca por onde passa.
+      dragMoved=true; lpFired=true;
+      dragSelStart(it.id, e.pointerId);
+      dragSelMove(e.clientX, e.clientY);
+      e.preventDefault();
+    }
+  });
+  const endTilePointer=()=>{
+    cancelLp();
+    if(peeking){ peeking=false; hidePeek(); }
+    if(dragSel) dragSelEnd();
+  };
+  btn.addEventListener('pointerup',endTilePointer);
+  btn.addEventListener('pointercancel',endTilePointer);
+  btn.addEventListener('pointerleave',()=>{ if(lpTimer) cancelLp(); });
   btn.addEventListener('contextmenu',(e)=>{ e.preventDefault(); });
   return btn;
 }
@@ -965,6 +1164,7 @@ function appendPage(list){
 }
 /* Parte comum do fim de um render (contagens, barras, assinatura). */
 function finishRender(list){
+  renderOriginChips();
   updateSelectBar();
   updateSearchPill();
   updateSearchCount(list);
@@ -1085,7 +1285,8 @@ function render(){
       const b=$('#btnEmptyImport'); if(b) b.onclick=()=>$('#fileInput').click();
     }
   } else if(!list.length){
-    grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>Ajuste a busca, o filtro ou o álbum selecionado.</p></div>`;
+    const originName = (ORIGINS.find(o=>o.id===originFilter)||{}).label;
+    grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>${originName ? 'Nenhuma mídia de ' + esc(originName) + ' com esse filtro. Toque no chip de novo para ver tudo.' : 'Ajuste a busca, o filtro ou o álbum selecionado.'}</p></div>`;
   } else {
     appendPage(list);
     gridCascadeDone = true; // primeira pintura feita: sem cascata daqui em diante
@@ -1102,6 +1303,7 @@ function updateTileState(id){
   if(favEl) favEl.style.display = favs.has(id) ? 'flex' : 'none';
 }
 function updateSelectBar(){
+  document.body.classList.toggle('selecting-mode', selecting);
   const bar=$('#selectBar');
   if(selecting){ bar.classList.add('show'); $('#selCount').textContent = selected.size+' selecionado(s)'; }
   else bar.classList.remove('show');
@@ -1412,6 +1614,112 @@ function cancelPendingTap(){
 function resetViewerChrome(){
   cancelPendingTap(); lastTap = 0; setViewerChrome(false);
 }
+
+/* ---------- Vídeo completo (2.6.0): velocidade, loop, retomar ----------
+   Velocidade e loop valem para a sessão (passam de um vídeo para o
+   outro) e NÃO resetam ao limpar a tela. A posição fica salva por
+   vídeo: reabrir no meio continua de onde parou; perto do fim (ou ao
+   terminar) a posição é apagada e o vídeo começa do início. */
+let videoRate = 1, videoLoop = false;
+const VIDEO_POS_KEY = 'lumina:videoPos';
+function loadVideoPos(){
+  try{ return JSON.parse(localStorage.getItem(VIDEO_POS_KEY) || '{}') || {}; }catch(e){ return {}; }
+}
+function saveVideoPos(id, t, dur){
+  if(!id) return;
+  try{
+    const all = loadVideoPos();
+    if(!t || t < 3 || (dur && t > dur - 5)) delete all[id];
+    else all[id] = {t: Math.round(t * 10) / 10, d: Math.round(dur || 0), at: Date.now()};
+    // Não deixa a lista crescer sem fim: guarda os 200 mais recentes.
+    const keys = Object.keys(all).sort((a,b)=>(all[b].at||0)-(all[a].at||0));
+    for(const k of keys.slice(200)) delete all[k];
+    localStorage.setItem(VIDEO_POS_KEY, JSON.stringify(all));
+  }catch(e){}
+}
+function savedVideoPos(id){
+  const rec = loadVideoPos()[id];
+  return rec && rec.t > 3 ? rec.t : 0;
+}
+function persistCurrentVideoPos(){
+  const ve = $('#viewer');
+  if(!ve || !ve.classList.contains('open')) return; // elemento velho de abertura anterior
+  const v = $('#stage video');
+  const it = currentItem();
+  if(v && it && it.type === 'video') saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0);
+}
+function ensureVideoBar(){
+  let bar = $('#videoBar');
+  if(bar) return bar;
+  bar = document.createElement('div');
+  bar.id = 'videoBar'; bar.hidden = true;
+  bar.innerHTML =
+    '<button class="v-bar-btn" id="btnVideoRate" aria-label="Velocidade do vídeo">1x</button>' +
+    '<button class="v-bar-btn" id="btnVideoLoop" aria-label="Repetir vídeo" aria-pressed="false">🔁 Repetir</button>' +
+    '<span class="v-bar-note" id="videoResumeNote"></span>';
+  const viewer = $('#viewer');
+  if(viewer) viewer.appendChild(bar);
+  // Toque na barra nunca alterna a tela limpa.
+  bar.addEventListener('pointerdown', (e)=>{ e.stopPropagation(); cancelPendingTap(); lastTap = 0; });
+  bar.querySelector('#btnVideoRate').onclick = ()=>{
+    const rates = [0.5, 1, 1.5, 2];
+    videoRate = rates[(rates.indexOf(videoRate) + 1) % rates.length];
+    const v = $('#stage video'); if(v) v.playbackRate = videoRate;
+    syncVideoBar();
+    toast('Velocidade: ' + String(videoRate).replace('.', ',') + 'x');
+  };
+  bar.querySelector('#btnVideoLoop').onclick = ()=>{
+    videoLoop = !videoLoop;
+    const v = $('#stage video'); if(v) v.loop = videoLoop;
+    syncVideoBar();
+    toast(videoLoop ? 'Repetir ligado.' : 'Repetir desligado.');
+  };
+  return bar;
+}
+function syncVideoBar(){
+  const bar = $('#videoBar'); if(!bar) return;
+  const rateBtn = bar.querySelector('#btnVideoRate');
+  if(rateBtn) rateBtn.textContent = String(videoRate).replace('.', ',') + 'x';
+  const loopBtn = bar.querySelector('#btnVideoLoop');
+  if(loopBtn){
+    loopBtn.classList.toggle('active', videoLoop);
+    loopBtn.setAttribute('aria-pressed', videoLoop ? 'true' : 'false');
+  }
+}
+function setupVideoExtras(v, it){
+  const bar = ensureVideoBar();
+  bar.hidden = false;
+  syncVideoBar();
+  const note = bar.querySelector('#videoResumeNote');
+  if(note) note.textContent = '';
+  v.playbackRate = videoRate;
+  v.loop = videoLoop;
+  let lastSaved = 0;
+  const resume = ()=>{
+    const dur = v.duration || it.duration || 0;
+    const pos = savedVideoPos(it.id);
+    if(pos > 3 && (!dur || pos < dur - 5)){
+      try{ v.currentTime = pos; }catch(e){}
+      if(note) note.textContent = 'Continuando de ' + fmtDur(pos);
+    } else if(pos){
+      saveVideoPos(it.id, 0, dur); // perto do fim: começa do início
+    }
+  };
+  if(v.readyState >= 1) resume();
+  else v.addEventListener('loadedmetadata', resume, {once:true});
+  v.addEventListener('timeupdate', ()=>{
+    const now = Date.now();
+    if(now - lastSaved < 2000) return;
+    lastSaved = now;
+    saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0);
+  });
+  v.addEventListener('pause', ()=>saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0));
+  v.addEventListener('ended', ()=>{ if(!v.loop) saveVideoPos(it.id, 0, v.duration || 0); });
+}
+function hideVideoBar(){
+  const bar = $('#videoBar');
+  if(bar) bar.hidden = true;
+}
 function openViewer(idx, list, fromTrash){
   viewerList = list || null; viewerFromTrash = !!fromTrash;
   const l=currentList(); if(!l.length) return;
@@ -1435,7 +1743,14 @@ function showViewerItem(list){
   const editBtn=$('#btnEdit'); if(editBtn) editBtn.style.display = (it.type==='video' || inTrash) ? 'none' : '';
   const trimBtn=$('#btnTrim'); if(trimBtn) trimBtn.style.display = (it.type==='video' && !inTrash) ? '' : 'none';
   const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.style.display = (inTrash || (window.LuminaVault && LuminaVault.isVaulted(it.id))) ? 'none' : '';
+  // Botões da 2.6.0: GIF só em vídeo; papel de parede e compartilhar
+  // sem localização só em foto (e fora da Lixeira).
+  const gifBtn=$('#btnGif'); if(gifBtn) gifBtn.style.display = (it.type==='video' && !inTrash) ? '' : 'none';
+  const wpBtn=$('#btnWallpaper'); if(wpBtn) wpBtn.style.display = (it.type==='image' && !inTrash) ? '' : 'none';
+  const cleanBtn=$('#btnShareClean'); if(cleanBtn) cleanBtn.style.display = (it.type==='image' && !inTrash) ? '' : 'none';
+  if(it.type !== 'video') hideVideoBar();
   const stage=$('#stage');
+  persistCurrentVideoPos(); // trocar de mídia guarda onde o vídeo parou
   const oldV=stage.querySelector('video'); if(oldV) oldV.pause();
   stage.innerHTML='';
   zoom=1; panX=0; panY=0; rot=0; lastTap=0;
@@ -1502,6 +1817,7 @@ function showViewerItem(list){
       if(!src) v.outerHTML='';
       stage.appendChild(v); if(!src) stage.innerHTML='<p style="color:#94A3B8;padding:20px">Não foi possível abrir este vídeo. Verifique a permissão de mídia.</p>';
       else {
+        setupVideoExtras(v, it);
         // Autoplay com som (a abertura veio de um toque); se o WebView
         // recusar, tenta mudo; se ainda recusar, os controles ficam para
         // o usuário tocar no play — nunca trava a tela.
@@ -1644,9 +1960,11 @@ function closeViewer(){
   cancelPendingTap(); lastTap=0;
   closeViewerMenu(); stopSlideshow();
   const ve=$('#viewer');
+  persistCurrentVideoPos();
+  hideVideoBar();
   const v=$('#stage video'); if(v) v.pause();
   const fromTrash=viewerFromTrash; viewerFromTrash=false; viewerList=null;
-  const finish=()=>{ viewerClosing=false; ve.classList.remove('open','closing'); setViewerChrome(false); ve.style.background=''; document.body.style.overflow=''; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } };
+  const finish=()=>{ viewerClosing=false; ve.classList.remove('open','closing'); setViewerChrome(false); ve.style.background=''; document.body.style.overflow=''; const st=$('#stage'); if(st) st.innerHTML=''; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } };
   if(!ve.classList.contains('open')){ finish(); return; }
   viewerClosing=true; ve.classList.add('closing');
   setTimeout(finish, 190);
@@ -1799,7 +2117,21 @@ async function deleteItems(list){
 }
 
 /* ---------- Lixeira (30 dias) ---------- */
-function trashDaysLeft(t){ return Math.max(0, TRASH_DAYS - Math.floor((Date.now()-t.deletedAt)/(24*3600*1000))); }
+function trashDaysLeft(t){
+  if(!t || !t.deletedAt) return TRASH_DAYS;
+  return Math.max(0, TRASH_DAYS - Math.floor((Date.now()-t.deletedAt)/(24*3600*1000)));
+}
+/* Rótulo honesto dos dias restantes (2.6.0): item antigo sem data de
+   exclusão registrada não ganha data inventada — a contagem dele
+   começa a ser registrada a partir de agora (ver purgeExpiredTrash). */
+function trashDaysLabel(t){
+  if(!t || !t.deletedAt) return 'apaga em até ' + TRASH_DAYS + ' dias (data não registrada)';
+  const d = trashDaysLeft(t);
+  const approx = t.deletedAtApprox ? '≈ ' : '';
+  if(d <= 0) return approx + 'apaga hoje';
+  if(d === 1) return approx + 'apaga amanhã';
+  return approx + 'apaga em ' + d + ' dias';
+}
 /* Apaga de verdade do aparelho (MediaStore) ou do IndexedDB (importado).
    Devolve 'deleted' | 'canceled' | 'failed'. NÃO mostra toast: quem chama
    decide a mensagem (sempre uma só). Se o usuário cancelar a confirmação
@@ -1875,6 +2207,11 @@ async function deleteSysItemsBatched(sysItems){
 /* Na abertura, apaga de vez o que passou de 30 dias na Lixeira. */
 async function purgeExpiredTrash(){
   const limit=TRASH_DAYS*24*3600*1000, now=Date.now();
+  // Item antigo sem data registrada: a contagem de 30 dias começa
+  // agora (marcado como aproximado), em vez de apagar sem aviso.
+  let stamped = false;
+  for(const t of trash){ if(!t.deletedAt){ t.deletedAt = now; t.deletedAtApprox = true; stamped = true; } }
+  if(stamped) saveTrash();
   const expired = trash.filter(t=>now - t.deletedAt > limit);
   if(!expired.length) return;
   // Galeria: lotes com diálogo do sistema (limpeza automática, sem
@@ -1944,7 +2281,7 @@ function renderTrashList(){
   if(!trash.length) return;
   for(const t of [...trash].sort((a,b)=>b.deletedAt-a.deletedAt)){
     const row=document.createElement('div'); row.className='trash-row';
-    row.innerHTML=`<span class="t-thumb"><span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span></span><span class="t-info"><strong>${esc(t.name)}</strong><small>Excluído em ${fmtDate(t.deletedAt)} • ${trashDaysLeft(t)} dia(s) restante(s)</small></span>`;
+    row.innerHTML=`<span class="t-thumb"><span class="t-ico">${t.type==='video'?'🎬':'🖼️'}</span></span><span class="t-info"><strong>${esc(t.name)}</strong><small>${t.deletedAt ? 'Excluído em ' + fmtDate(t.deletedAt) + ' • ' : ''}<span class="t-days">${esc(trashDaysLabel(t))}</span></small></span>`;
     // Miniatura do arquivo (ele ainda existe até a exclusão definitiva);
     // o emoji fica como fallback enquanto carrega ou se falhar.
     (async()=>{
@@ -2000,7 +2337,7 @@ async function init(){
   // voltar ao primeiro plano); selecionar é só segurando na imagem
   // (toque longo) na grade.
   const fileInput=$('#fileInput'); if(fileInput) fileInput.onchange=(e)=>{ importFiles(e.target.files); e.target.value=''; };
-  $$('.filter-chip').forEach(c=>c.addEventListener('click',()=>{ setFilter(c.dataset.filter); pageTarget=PAGE_SIZE; render(); }));
+  $$('.filter-chip[data-filter]').forEach(c=>c.addEventListener('click',()=>{ setFilter(c.dataset.filter); pageTarget=PAGE_SIZE; render(); }));
   $('#btnCancelSel').onclick=()=>{ selecting=false; selected.clear(); render(); };
   // Navegação inferior (Fotos / Coleções / Pesquisa / Biblioteca) e a
   // pílula de busca do topo, que abre a aba Pesquisa com o campo focado.
@@ -2068,6 +2405,17 @@ async function init(){
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
   const resBtn=$('#btnRestore'); if(resBtn) resBtn.onclick=()=>{ const it=currentItem(); if(!it) return; closeViewer(); restoreTrashItem(it); };
   const editBtn=$('#btnEdit'); if(editBtn) editBtn.onclick=()=>{ const it=currentItem(); if(it) LuminaEditor.openEditor(it); };
+  // Botões da 2.6.0 (features/v260.js): GIF, papel de parede e
+  // compartilhar sem localização. Sem o módulo, avisa em vez de
+  // toque morto.
+  const gifBtn=$('#btnGif'); if(gifBtn) gifBtn.onclick=()=>{ const it=currentItem(); if(!it) return; if(window.LuminaV260) LuminaV260.openGif(it); else toast('GIF indisponível nesta versão.'); };
+  const wpBtn=$('#btnWallpaper'); if(wpBtn) wpBtn.onclick=()=>{ const it=currentItem(); if(!it) return; if(window.LuminaV260) LuminaV260.openWallpaper(it); else toast('Papel de parede indisponível nesta versão.'); };
+  const cleanBtn=$('#btnShareClean'); if(cleanBtn) cleanBtn.onclick=()=>{ const it=currentItem(); if(!it) return; if(window.LuminaV260) LuminaV260.shareClean(it); else toast('Compartilhar sem localização indisponível nesta versão.'); };
+  // Enquanto espia ou arrasta selecionando, a grade não rola junto:
+  // o primeiro touchmove após segurar é cancelado (não-passivo).
+  document.addEventListener('touchmove', (e)=>{
+    if(isPeekOpen() || dragSel) e.preventDefault();
+  }, {passive:false});
   document.addEventListener('keydown',(e)=>{ if(!$('#viewer').classList.contains('open')) return; if(e.key==='Escape') closeViewer(); if(e.key==='ArrowLeft') navViewer(-1); if(e.key==='ArrowRight') navViewer(1); });
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('./sw.js'); }catch(e){} }
   // Filtro padrão: tudo (fotos + vídeos), sem álbum pré-selecionado, mais recentes primeiro.

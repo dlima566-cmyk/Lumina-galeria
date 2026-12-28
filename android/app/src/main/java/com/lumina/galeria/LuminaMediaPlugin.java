@@ -2,6 +2,19 @@ package com.lumina.galeria;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.app.WallpaperManager;
+import android.content.Context;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.Arrays;
+import java.util.concurrent.Executor;
 import android.app.PendingIntent;
 import android.app.RecoverableSecurityException;
 import android.content.ClipData;
@@ -74,6 +87,10 @@ import java.util.Set;
  *   confirmação, abre o diálogo real do Android (RecoverableSecurityException)
  *   e só resolve depois da resposta do usuário — nada de "confirme no sistema"
  *   sem tela nenhuma.
+ * - saveMediaFile (2.6.0): salva arquivo novo (GIF/colagem) na galeria.
+ * - setWallpaper (2.6.0): papel de parede inicial/bloqueio/ambas.
+ * - biometricStatus/authenticateBiometric (2.6.0): digital do Cofre
+ *   via BiometricPrompt do framework (API 28+), sem dependência nova.
  * - deleteMediaBatch: exclui vários itens de uma vez; no Android 11+ (API 30)
  *   usa MediaStore.createDeleteRequest — UM único diálogo do sistema para
  *   todos os arquivos. Em APIs antigas, tenta excluir direto e pede
@@ -267,37 +284,32 @@ public class LuminaMediaPlugin extends Plugin {
      *  O sort NÃO leva LIMIT (rejeitado em alguns aparelhos) — o limite é
      *  aplicado no loop. Erros são registrados em {@code errors}, nunca engolidos. */
     private int queryCollection(ContentResolver cr, Uri collection, String type, int limit, int offset, JSArray out, Set<String> seen, List<String> errors) {
-        String[] projection;
+        // path (2.6.0, filtros por origem): RELATIVE_PATH no Android 10+,
+        // caminho absoluto (_data) nos anteriores. Pedir a coluna errada
+        // para a versão derrubaria a consulta inteira.
+        String pathColumn = Build.VERSION.SDK_INT >= 29
+                ? MediaStore.MediaColumns.RELATIVE_PATH
+                : MediaStore.MediaColumns.DATA;
+        List<String> cols = new ArrayList<>(Arrays.asList(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_TAKEN,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                pathColumn));
         if ("image".equals(type)) {
-            projection = new String[]{
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.MIME_TYPE,
-                MediaStore.Images.Media.SIZE,
-                MediaStore.Images.Media.DATE_TAKEN,
-                MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.WIDTH,
-                MediaStore.Images.Media.HEIGHT,
-                MediaStore.Images.Media.LATITUDE,
-                MediaStore.Images.Media.LONGITUDE,
-                MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-            };
+            cols.add(MediaStore.Images.Media.LATITUDE);
+            cols.add(MediaStore.Images.Media.LONGITUDE);
         } else {
-            projection = new String[]{
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.MIME_TYPE,
-                MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.DATE_TAKEN,
-                MediaStore.Video.Media.DATE_ADDED,
-                MediaStore.Video.Media.WIDTH,
-                MediaStore.Video.Media.HEIGHT,
-                MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.LATITUDE,
-                MediaStore.Video.Media.LONGITUDE,
-                MediaStore.Video.Media.BUCKET_DISPLAY_NAME
-            };
+            cols.add(MediaStore.Video.Media.DURATION);
+            cols.add(MediaStore.Video.Media.LATITUDE);
+            cols.add(MediaStore.Video.Media.LONGITUDE);
         }
+        String[] projection = cols.toArray(new String[0]);
         String sort = MediaStore.MediaColumns.DATE_ADDED + " DESC";
         int added = 0;
         int skipped = 0;
@@ -315,6 +327,8 @@ public class LuminaMediaPlugin extends Plugin {
             int wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH);
             int hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT);
             int bucketCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+            int pathCol = c.getColumnIndex(Build.VERSION.SDK_INT >= 29
+                    ? MediaStore.MediaColumns.RELATIVE_PATH : MediaStore.MediaColumns.DATA);
             int durCol = "video".equals(type) ? c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION) : -1;
             // Localização: coluna pode não existir em alguns aparelhos — usa
             // getColumnIndex (>= 0) e nunca deixa o scan quebrar por isso.
@@ -342,6 +356,7 @@ public class LuminaMediaPlugin extends Plugin {
                 o.put("width", c.getInt(wCol));
                 o.put("height", c.getInt(hCol));
                 o.put("album", c.getString(bucketCol));
+                o.put("path", pathCol >= 0 ? c.getString(pathCol) : "");
                 // Sem ACCESS_MEDIA_LOCATION (ou sem GPS na foto), o MediaStore
                 // devolve 0.0 — o JS trata como "sem localização".
                 double lat = 0.0, lng = 0.0;
@@ -377,7 +392,10 @@ public class LuminaMediaPlugin extends Plugin {
             "latitude",
             "longitude",
             MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
-            MediaStore.Files.FileColumns.MEDIA_TYPE
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            Build.VERSION.SDK_INT >= 29
+                    ? MediaStore.MediaColumns.RELATIVE_PATH
+                    : MediaStore.MediaColumns.DATA
         };
         String selection = MediaStore.Files.FileColumns.MEDIA_TYPE + "=? OR "
                 + MediaStore.Files.FileColumns.MEDIA_TYPE + "=?";
@@ -406,6 +424,8 @@ public class LuminaMediaPlugin extends Plugin {
             int mediaTypeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE);
             int latCol = c.getColumnIndex("latitude");
             int lngCol = c.getColumnIndex("longitude");
+            int pathCol = c.getColumnIndex(Build.VERSION.SDK_INT >= 29
+                    ? MediaStore.MediaColumns.RELATIVE_PATH : MediaStore.MediaColumns.DATA);
             if (idCol < 0 || mediaTypeCol < 0) {
                 errors.add("files: colunas _ID/MEDIA_TYPE ausentes");
                 return 0;
@@ -436,6 +456,7 @@ public class LuminaMediaPlugin extends Plugin {
                 o.put("width", wCol >= 0 ? c.getInt(wCol) : 0);
                 o.put("height", hCol >= 0 ? c.getInt(hCol) : 0);
                 o.put("album", bucketCol >= 0 ? c.getString(bucketCol) : null);
+                o.put("path", pathCol >= 0 ? c.getString(pathCol) : "");
                 double lat = 0.0, lng = 0.0;
                 if (latCol >= 0) { try { lat = c.getDouble(latCol); } catch (Exception ignored) {} }
                 if (lngCol >= 0) { try { lng = c.getDouble(lngCol); } catch (Exception ignored) {} }
@@ -1186,6 +1207,298 @@ public class LuminaMediaPlugin extends Plugin {
         ret.put("userCanceled", userCanceled);
         clearPendingDelete();
         call.resolve(ret);
+    }
+
+
+    /**
+     * Salva um arquivo NOVO na galeria (2.6.0: GIF da colagem/GIF).
+     * Recebe {base64, name, mime, folder}; resolve {uri, name}.
+     * Imagem (incl. GIF) vai para Pictures/Lumina; vídeo, Movies/Lumina.
+     */
+    @PluginMethod
+    public void saveMediaFile(final PluginCall call) {
+        final String base64 = call.getString("base64");
+        final String mime = call.getString("mime", "image/gif");
+        String name = call.getString("name");
+        final String folder = call.getString("folder",
+                mime != null && mime.startsWith("video") ? "Movies/Lumina" : "Pictures/Lumina");
+        if (base64 == null || base64.trim().isEmpty()) {
+            call.reject("Arquivo vazio: nenhum dado para salvar");
+            return;
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = "Lumina " + System.currentTimeMillis() + ".gif";
+        }
+        final String safe = sanitizeShareName(name);
+        new Thread(() -> {
+            try {
+                byte[] data = Base64.decode(base64, Base64.DEFAULT);
+                if (data.length == 0) {
+                    call.reject("Arquivo vazio: nenhum dado para salvar");
+                    return;
+                }
+                Uri savedUri;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    Uri collection = mime != null && mime.startsWith("video")
+                            ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    ContentResolver cr = getContext().getContentResolver();
+                    Uri uri = cr.insert(collection, values);
+                    if (uri == null) {
+                        call.reject("Não foi possível salvar o arquivo na galeria");
+                        return;
+                    }
+                    try (OutputStream out = cr.openOutputStream(uri)) {
+                        if (out == null) throw new Exception("sem fluxo de escrita");
+                        out.write(data);
+                    } catch (Exception e) {
+                        try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+                        throw e;
+                    }
+                    values.clear();
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    cr.update(uri, values, null, null);
+                    savedUri = uri;
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(
+                            mime != null && mime.startsWith("video")
+                                    ? Environment.DIRECTORY_MOVIES
+                                    : Environment.DIRECTORY_PICTURES), "Lumina");
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        call.reject("Não foi possível criar a pasta Lumina na galeria");
+                        return;
+                    }
+                    File file = new File(dir, safe);
+                    int n = 1;
+                    while (file.exists()) {
+                        int dot = safe.lastIndexOf('.');
+                        String stem = dot > 0 ? safe.substring(0, dot) : safe;
+                        String ext = dot > 0 ? safe.substring(dot) : "";
+                        file = new File(dir, stem + "-" + (n++) + ext);
+                    }
+                    try (OutputStream out = new FileOutputStream(file)) {
+                        out.write(data);
+                    }
+                    MediaScannerConnection.scanFile(getContext(),
+                            new String[]{file.getAbsolutePath()}, new String[]{mime}, null);
+                    savedUri = Uri.fromFile(file);
+                }
+                JSObject ret = new JSObject();
+                ret.put("uri", savedUri.toString());
+                ret.put("name", safe);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Não foi possível salvar o arquivo: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Papel de parede direto (2.6.0). Recebe {uri} ou {base64} e
+     * target: "home" | "lock" | "both". Recorte central para o
+     * tamanho que o sistema pede. Tela de bloqueio separada exige
+     * Android 7+ (FLAG_LOCK); antes disso, rejeita com o motivo.
+     */
+    @PluginMethod
+    public void setWallpaper(final PluginCall call) {
+        final String uriStr = call.getString("uri");
+        final String base64 = call.getString("base64");
+        final String target = call.getString("target", "both");
+        if ((uriStr == null || uriStr.isEmpty()) && (base64 == null || base64.isEmpty())) {
+            call.reject("Nenhuma foto para usar como papel de parede");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                Bitmap bmp;
+                if (base64 != null && !base64.isEmpty()) {
+                    byte[] data = Base64.decode(base64, Base64.DEFAULT);
+                    bmp = decodeSampled(data, null);
+                } else {
+                    bmp = decodeSampled(null, Uri.parse(uriStr));
+                }
+                if (bmp == null) {
+                    call.reject("Não foi possível abrir a foto para o papel de parede");
+                    return;
+                }
+                WallpaperManager wm = WallpaperManager.getInstance(getContext());
+                int wantW = Math.max(1, wm.getDesiredMinimumWidth());
+                int wantH = Math.max(1, wm.getDesiredMinimumHeight());
+                Bitmap cropped = centerCrop(bmp, wantW, wantH);
+                if (Build.VERSION.SDK_INT >= 24) {
+                    int flags = 0;
+                    if ("home".equals(target) || "both".equals(target)) flags |= WallpaperManager.FLAG_SYSTEM;
+                    if ("lock".equals(target) || "both".equals(target)) flags |= WallpaperManager.FLAG_LOCK;
+                    if (flags == 0) flags = WallpaperManager.FLAG_SYSTEM;
+                    wm.setBitmap(cropped, null, true, flags);
+                } else {
+                    if ("lock".equals(target)) {
+                        call.reject("Papel de parede só da tela de bloqueio exige Android 7 ou mais novo");
+                        return;
+                    }
+                    wm.setBitmap(cropped);
+                }
+                JSObject ret = new JSObject();
+                ret.put("applied", true);
+                ret.put("target", target);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Não foi possível aplicar o papel de parede: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    /** Decodifica com amostragem (maior lado <= 2048) para não estourar memória. */
+    private Bitmap decodeSampled(byte[] data, Uri uri) throws Exception {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        if (data != null) {
+            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        } else {
+            try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+        }
+        int sample = 1;
+        int longest = Math.max(bounds.outWidth, bounds.outHeight);
+        while (longest / sample > 2048) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        if (data != null) return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+            return BitmapFactory.decodeStream(in, null, opts);
+        }
+    }
+
+    /** Recorte central cobrindo wantW x wantH (sem distorcer). */
+    private Bitmap centerCrop(Bitmap src, int wantW, int wantH) {
+        float scale = Math.max((float) wantW / src.getWidth(), (float) wantH / src.getHeight());
+        int sw = Math.min(src.getWidth(), Math.round(wantW / scale));
+        int sh = Math.min(src.getHeight(), Math.round(wantH / scale));
+        int x = Math.max(0, (src.getWidth() - sw) / 2);
+        int y = Math.max(0, (src.getHeight() - sh) / 2);
+        Bitmap out = Bitmap.createBitmap(wantW, wantH, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.drawBitmap(src, new Rect(x, y, x + sw, y + sh), new Rect(0, 0, wantW, wantH), null);
+        return out;
+    }
+
+    /**
+     * Estado da digital para o Cofre (2.6.0): {available, enrolled, reason}.
+     * BiometricManager.canAuthenticate é API 29+; no Android 9 (28) usa
+     * o recurso de hardware + tela de bloqueio segura como aproximação.
+     */
+    @PluginMethod
+    public void biometricStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        try {
+            if (Build.VERSION.SDK_INT < 28) {
+                ret.put("available", false);
+                ret.put("enrolled", false);
+                ret.put("reason", "digital do Cofre exige Android 9 ou mais novo");
+                call.resolve(ret);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                BiometricManager bm = getContext().getSystemService(BiometricManager.class);
+                int code = bm == null ? BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+                        : bm.canAuthenticate();
+                boolean available = code == BiometricManager.BIOMETRIC_SUCCESS;
+                boolean enrolled = code != BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+                        && code != BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE;
+                String reason;
+                switch (code) {
+                    case BiometricManager.BIOMETRIC_SUCCESS:
+                        reason = "digital pronta"; break;
+                    case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED:
+                        reason = "nenhuma digital cadastrada nas Configurações do aparelho"; break;
+                    case BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE:
+                        reason = "este aparelho não tem leitor de digital"; break;
+                    case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE:
+                        reason = "leitor de digital indisponível no momento"; break;
+                    default:
+                        reason = "digital indisponível (código " + code + ")";
+                }
+                ret.put("available", available);
+                ret.put("enrolled", enrolled);
+                ret.put("reason", reason);
+                call.resolve(ret);
+                return;
+            }
+            boolean hasHw = getContext().getPackageManager()
+                    .hasSystemFeature(PackageManager.FEATURE_FINGERPRINT);
+            KeyguardManager kg = (KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
+            boolean secure = kg != null && kg.isDeviceSecure();
+            ret.put("available", hasHw && secure);
+            ret.put("enrolled", hasHw && secure);
+            ret.put("reason", !hasHw ? "este aparelho não tem leitor de digital"
+                    : (!secure ? "cadastre uma digital/bloqueio nas Configurações do aparelho"
+                    : "digital pronta"));
+            call.resolve(ret);
+        } catch (Exception e) {
+            ret.put("available", false);
+            ret.put("enrolled", false);
+            ret.put("reason", String.valueOf(e.getMessage()));
+            call.resolve(ret);
+        }
+    }
+
+    /**
+     * Pede a digital (BiometricPrompt do framework, API 28+). Resolve
+     * {authenticated:true} só no sucesso; cancelar/falhar rejeita com o
+     * motivo — o JS volta para o PIN, que sempre continua valendo.
+     */
+    @PluginMethod
+    public void authenticateBiometric(final PluginCall call) {
+        if (Build.VERSION.SDK_INT < 28) {
+            call.reject("Digital do Cofre exige Android 9 ou mais novo — use o PIN");
+            return;
+        }
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Tela do app indisponível para pedir a digital — use o PIN");
+            return;
+        }
+        final String title = call.getString("title", "Abrir o Cofre");
+        final String subtitle = call.getString("subtitle", "Use sua impressão digital");
+        final String negative = call.getString("negativeButtonText", "Usar PIN");
+        activity.runOnUiThread(() -> {
+            try {
+                Executor executor = command -> new Handler(Looper.getMainLooper()).post(command);
+                BiometricPrompt prompt = new BiometricPrompt.Builder(getContext())
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setNegativeButton(negative, executor, (dialog, which) -> {
+                            // O onAuthenticationError (código 13) resolve a rejeição.
+                        })
+                        .build();
+                prompt.authenticate(new CancellationSignal(), executor,
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                JSObject ret = new JSObject();
+                                ret.put("authenticated", true);
+                                call.resolve(ret);
+                            }
+                            @Override
+                            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                call.reject("cancelado (" + errorCode + "): " + errString);
+                            }
+                            @Override
+                            public void onAuthenticationFailed() {
+                                // Dedo não reconhecido: o sistema mantém o
+                                // prompt aberto para tentar de novo.
+                            }
+                        });
+            } catch (Exception e) {
+                call.reject("Não foi possível pedir a digital: " + e.getMessage());
+            }
+        });
     }
 
     /**

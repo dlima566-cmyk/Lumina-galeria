@@ -271,7 +271,9 @@ function buildEditor(item, img){
         '<button class="btn ghost lum-ed-x" type="button" aria-label="Cancelar edição">✕</button>' +
       '</div>' +
       '<div class="lum-ed-stage"><canvas class="lum-ed-canvas"></canvas>' +
+        '<span class="lum-ed-orig-badge" hidden>Original</span>' +
         '<p class="lum-ed-crop-hint" hidden>Arraste a foto para posicionar o corte.</p></div>' +
+      '<p class="lum-ed-hold-hint">Segure o dedo na foto para ver o antes (original); solte para voltar ao depois.</p>' +
       '<div class="lum-ed-controls">' +
         '<div class="lum-ed-label">Filtro</div>' +
         '<div class="lum-ed-presets"></div>' +
@@ -452,6 +454,44 @@ function buildEditor(item, img){
       if(m[2]) m[2].textContent = st.adj[m[0]] + '%';
     });
   }
+  /* Antes/depois (2.6.0): segurar o dedo na foto mostra a ORIGINAL;
+     soltar volta para a editada com os ajustes atuais. Arrastar
+     (mover texto/posicionar corte) cancela — não briga com os
+     controles nem com o arraste existente do stage. */
+  var holdTimer = null, holdX = 0, holdY = 0, showingOriginal = false;
+  function showOriginal(){
+    if(showingOriginal) return;
+    showingOriginal = true;
+    var badge = overlay.querySelector('.lum-ed-orig-badge');
+    if(badge) badge.hidden = false;
+    renderToCanvas(st.orig, defaultAdj(), st.canvas, MAX_PREVIEW_DIM);
+  }
+  function hideOriginal(){
+    if(!showingOriginal) return;
+    showingOriginal = false;
+    var badge = overlay.querySelector('.lum-ed-orig-badge');
+    if(badge) badge.hidden = true;
+    renderPreview();
+  }
+  st.canvas.addEventListener('pointerdown', function(e){
+    holdX = e.clientX; holdY = e.clientY;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(showOriginal, 260);
+  });
+  st.canvas.addEventListener('pointermove', function(e){
+    if(Math.abs(e.clientX - holdX) + Math.abs(e.clientY - holdY) > 12){
+      if(holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
+      if(showingOriginal) hideOriginal(); // arrastou: volta ao depois
+    }
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(function(ev){
+    st.canvas.addEventListener(ev, function(){
+      clearTimeout(holdTimer); holdTimer = null;
+      hideOriginal();
+    });
+  });
+  st.canvas.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+
   function renderPreview(){
     if(!session || session !== st) return;
     renderToCanvas(st.work, st.adj, st.canvas, MAX_PREVIEW_DIM);

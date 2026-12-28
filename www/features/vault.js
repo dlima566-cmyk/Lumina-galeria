@@ -13,8 +13,12 @@
      (FNV-1a com salt fixo) em 'lumina:vaultPin'.
    - NÃO é criptografia: é uma trava do app neste aparelho. Isso está
      escrito NA TELA do Cofre, em texto visível, e repetido aqui de
-     propósito. NÃO há biometria e NÃO há recuperação de PIN: "Esqueci o
-     PIN" apenas explica isso e NÃO apaga nada.
+     propósito. NÃO há recuperação de PIN: "Esqueci o PIN" apenas
+     explica isso e NÃO apaga nada.
+   - Digital (2.6.0): opcional, liga/desliga dentro do Cofre já
+     aberto. O PIN continua existindo e SEMPRE funciona: cancelar ou
+     falhar a digital volta para a tela do PIN, nunca tranca o dono
+     fora do Cofre.
 
    O filtro que esconde os itens do cofre da grade/busca/Memórias/álbuns
    NÃO vive aqui: é o coordenador quem aplica LuminaVault.isVaulted(id)
@@ -28,6 +32,7 @@
   /* ---------- Stores ---------- */
   var KEY_VAULT = 'lumina:vault';       // array de ids (JSON)
   var KEY_PIN = 'lumina:vaultPin';      // hash do PIN (string)
+  var KEY_BIO = 'lumina:vaultBio';      // '1' = abrir com digital ativado (2.6.0)
   var PIN_SALT = 'lumina-vault-v1';     // salt fixo do hash (não é segredo)
 
   function loadIds(){
@@ -66,6 +71,66 @@
   function savePin(pin){
     try{ localStorage.setItem(KEY_PIN, hashPin(pin)); return true; }
     catch(e){ console.warn('LuminaVault: não foi possível salvar o PIN', e); return false; }
+  }
+
+  /* ---------- Digital / biometria (2.6.0) ---------- */
+  function bioEnabled(){
+    try{ return localStorage.getItem(KEY_BIO) === '1'; }catch(e){ return false; }
+  }
+  function setBioEnabled(on){
+    try{
+      if(on) localStorage.setItem(KEY_BIO, '1');
+      else localStorage.removeItem(KEY_BIO);
+      return true;
+    }catch(e){ return false; }
+  }
+  function bioPlugin(){
+    try{ if(typeof LuminaMedia === 'function'){ var pl = LuminaMedia(); if(pl) return pl; } }catch(e){}
+    try{
+      if(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LuminaMedia)
+        return window.Capacitor.Plugins.LuminaMedia;
+    }catch(e){}
+    return null;
+  }
+  /* Estado real no aparelho: {available, enrolled, reason}. */
+  function biometricStatus(){
+    var pl = bioPlugin();
+    if(!pl || typeof pl.biometricStatus !== 'function')
+      return Promise.resolve({available:false, enrolled:false, reason:'digital só funciona no app Android'});
+    return pl.biometricStatus().catch(function(e){
+      return {available:false, enrolled:false, reason:(e && e.message) || String(e)};
+    });
+  }
+  /* Pede a digital. Sucesso abre o Cofre; cancelar/falhar mostra o
+     motivo e mantém a tela do PIN (nunca tranca o dono fora). */
+  var bioInFlight = false;
+  function tryBiometric(){
+    if(bioInFlight) return Promise.resolve(false);
+    var pl = bioPlugin();
+    if(!pl || typeof pl.authenticateBiometric !== 'function'){
+      pinError = 'Digital indisponível aqui — use o PIN.';
+      renderPinScreen();
+      return Promise.resolve(false);
+    }
+    bioInFlight = true;
+    return pl.authenticateBiometric({
+      title: 'Abrir o Cofre',
+      subtitle: 'Use sua impressão digital',
+      negativeButtonText: 'Usar PIN'
+    }).then(function(){
+      bioInFlight = false;
+      pinError = '';
+      renderListScreen();
+      return true;
+    }).catch(function(e){
+      bioInFlight = false;
+      var msg = (e && e.message) ? e.message : String(e || '');
+      pinError = /cancel/i.test(msg)
+        ? 'Digital cancelada — digite o PIN.'
+        : 'Digital não reconhecida (' + msg + ') — digite o PIN.';
+      renderPinScreen();
+      return false;
+    });
   }
 
   /* ---------- Ajudantes (globais do app.js, sempre com guarda) ---------- */
@@ -209,6 +274,12 @@
     renderDots(bodyEl);
     if(pinError) bodyEl.appendChild(el('p', 'vault-error', pinError));
     renderKeypad(bodyEl);
+    if(pinStep === 'enter' && bioEnabled()){
+      var bioBtn = el('button', 'btn primary vault-bio-btn', '👆 Abrir com digital');
+      bioBtn.type = 'button';
+      bioBtn.onclick = function(){ tryBiometric(); };
+      bodyEl.appendChild(bioBtn);
+    }
     if(pinStep === 'enter'){
       var f = el('button', 'vault-link', 'Esqueci o PIN');
       f.type = 'button';
@@ -277,6 +348,38 @@
     if(!ms) return '—';
     return new Date(ms).toLocaleString('pt-BR');
   }
+  /* Ligar/desligar a digital (só com o Cofre já aberto pelo PIN ou
+     pela própria digital). Ativar confere se o aparelho tem digital
+     cadastrada; sem isso, avisa o motivo real e não ativa. */
+  function renderBioToggle(container){
+    var row = el('div', 'vault-bio-row');
+    var label = el('span', 'vault-bio-label',
+      bioEnabled() ? '👆 Digital ativada para abrir' : '👆 Abrir com digital');
+    var btn = el('button', 'btn', bioEnabled() ? 'Desativar' : 'Ativar');
+    btn.type = 'button';
+    btn.onclick = function(){
+      if(bioEnabled()){
+        setBioEnabled(false);
+        safeToast('Digital desativada. O Cofre abre só com o PIN.');
+        renderListScreen();
+        return;
+      }
+      btn.disabled = true; btn.textContent = 'Verificando…';
+      biometricStatus().then(function(st){
+        if(st && st.available && st.enrolled){
+          setBioEnabled(true);
+          safeToast('Digital ativada! Na próxima abertura, o Cofre pede sua digital (o PIN continua valendo).');
+          renderListScreen();
+        } else {
+          btn.disabled = false; btn.textContent = 'Ativar';
+          safeToast('Digital indisponível: ' + ((st && st.reason) || 'nenhuma digital cadastrada neste aparelho') + '. O PIN continua valendo.');
+        }
+      });
+    };
+    row.appendChild(label);
+    row.appendChild(btn);
+    container.appendChild(row);
+  }
   function renderListScreen(){
     if(!bodyEl) return;
     pruneStaleIds();
@@ -285,6 +388,7 @@
     bodyEl.appendChild(el('p', 'vault-count',
       list.length ? list.length + (list.length === 1 ? ' item no Cofre' : ' itens no Cofre')
                   : 'O Cofre está vazio.'));
+    renderBioToggle(bodyEl);
     if(!list.length){
       bodyEl.appendChild(el('p', 'vault-sub',
         'Mova fotos e vídeos para o Cofre pelo menu ⋮ do visualizador ou pela seleção múltipla na grade.'));
@@ -343,6 +447,11 @@
     pinStep = hasPin() ? 'enter' : 'create';
     renderPinScreen();
     openModal();
+    // Digital ativada: já pede a impressão ao abrir. Cancelar volta
+    // para o PIN que já está na tela — sem travar ninguém fora.
+    if(pinStep === 'enter' && bioEnabled()){
+      setTimeout(function(){ tryBiometric(); }, 250);
+    }
   }
 
   /* ---------- Ações de mover ---------- */
@@ -391,6 +500,10 @@
     moveCurrentToVault: moveCurrentToVault,
     moveSelectedToVault: moveSelectedToVault,
     count: count,
+    bioEnabled: bioEnabled,
+    setBioEnabled: setBioEnabled,
+    biometricStatus: biometricStatus,
+    tryBiometric: tryBiometric,
     hasPin: hasPin,
     verifyPin: verifyPin,
     hashPin: hashPin

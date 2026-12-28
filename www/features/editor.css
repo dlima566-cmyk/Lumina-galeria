@@ -24,3 +24,9 @@
 .lum-ed-sliders label span{width:44px;text-align:right;font-size:12px;color:#9AA0A6;flex-shrink:0}
 .lum-ed-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px));border-top:1px solid #2D2E30;flex-shrink:0}
 .lum-ed-foot .btn:disabled{opacity:.45;cursor:default}
+
+/* 2.6.0: antes/depois segurando na foto */
+.lum-ed-stage{position:relative}
+.lum-ed-orig-badge{position:absolute;top:10px;left:10px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;font-weight:700;padding:5px 11px;border-radius:999px;pointer-events:none}
+.lum-ed-hold-hint{text-align:center;color:#9AA0A6;font-size:12px;margin:6px 0 0}
+.lum-ed-canvas{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}

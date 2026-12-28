@@ -34,3 +34,8 @@
 .vault-info strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#E3E3E3}
 .vault-info small{color:#9AA0A6;font-size:11px;line-height:1.4}
 .vault-row .btn{padding:7px 10px;font-size:12px;flex-shrink:0}
+
+/* 2.6.0: digital no Cofre */
+.vault-bio-btn{display:block;width:100%;margin:14px 0 4px;padding:14px;font-size:15px;border-radius:14px}
+.vault-bio-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:12px 14px;margin:10px 0}
+.vault-bio-label{font-size:14px;font-weight:600}

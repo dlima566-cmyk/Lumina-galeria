@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="features/duplicates.css" />
 <link rel="stylesheet" href="features/freespace.css" />
 <link rel="stylesheet" href="features/map.css" />
+<link rel="stylesheet" href="features/v260.css" />
 </head>
 <body>
 <header>
@@ -58,6 +59,7 @@
       </select>
       <span class="count" id="count"></span>
     </div>
+    <div class="filter-chips origin-chips" id="originChips" role="group" aria-label="Filtrar por origem" hidden></div>
     <p class="hint" id="sourceHint" hidden></p>
     <div class="perm-banner" id="permBanner" hidden>
       <span>🔒 Para ver todas as fotos e vídeos automaticamente, permita o acesso a todas as mídias.</span>
@@ -95,6 +97,8 @@
       <div class="edit-tool-card"><span class="etc-ico">✏️</span><strong>Editar foto</strong><small>Filtros, ajustes, corte, texto e Melhorar</small></div>
       <div class="edit-tool-card"><span class="etc-ico">✂️</span><strong>Cortar vídeo</strong><small>Escolha o começo e o fim, salve uma cópia</small></div>
       <div class="edit-tool-card"><span class="etc-ico">📸</span><strong>Quadro do vídeo</strong><small>Salve um quadro do vídeo como foto</small></div>
+      <button class="edit-tool-card edit-tool-btn" id="btnCollageCard" type="button"><span class="etc-ico">🧩</span><strong>Colagem</strong><small>Junte de 2 a 9 fotos numa imagem só</small></button>
+      <button class="edit-tool-card edit-tool-btn" id="btnGifCard" type="button"><span class="etc-ico">🎞️</span><strong>GIF de vídeo</strong><small>Trechinho de vídeo virando GIF</small></button>
     </div>
     <p class="edit-hint">Toque numa foto para editar ou num vídeo para cortar. O original nunca é alterado — sempre salva uma cópia.</p>
     <div class="filter-chips edit-chips" role="group" aria-label="Filtrar mídia para editar">
@@ -180,11 +184,14 @@
     <button class="v-menu-item" id="btnRotate" role="menuitem">⟳ Girar</button>
     <button class="v-menu-item" id="btnEdit" role="menuitem">✏️ Editar</button>
     <button class="v-menu-item" id="btnTrim" role="menuitem">✂️ Cortar vídeo</button>
+    <button class="v-menu-item" id="btnGif" role="menuitem" style="display:none">🎞️ Fazer GIF</button>
+    <button class="v-menu-item" id="btnWallpaper" role="menuitem" style="display:none">🖼️ Definir como papel de parede</button>
     <button class="v-menu-item" id="btnHide" role="menuitem">🙈 Ocultar</button>
     <button class="v-menu-item" id="btnVault" role="menuitem">🔒 Mover para o cofre</button>
     <button class="v-menu-item" id="btnSlides" role="menuitem">▶ Slides</button>
     <button class="v-menu-item" id="btnFav" role="menuitem">⭐ Favorito</button>
     <button class="v-menu-item" id="btnShare" role="menuitem">Compartilhar</button>
+    <button class="v-menu-item" id="btnShareClean" role="menuitem" style="display:none">📍 Compartilhar sem localização</button>
     <button class="v-menu-item" id="btnDetails" role="menuitem">Detalhes</button>
     <button class="v-menu-item" id="btnRestore" role="menuitem" style="display:none">↩ Restaurar</button>
     <button class="v-menu-item danger" id="btnDelete" role="menuitem">Excluir</button>
@@ -228,5 +235,6 @@
 <script src="features/freespace.js"></script>
 <script src="features/map.js"></script>
 <script src="features/grid-pinch.js"></script>
+<script src="features/v260.js"></script>
 </body>
 </html>

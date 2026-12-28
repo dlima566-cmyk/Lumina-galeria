@@ -38,6 +38,11 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Papel de parede direto do visualizador (2.6.0) -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- Digital para abrir o Cofre (2.6.0); PIN continua como alternativa -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" android:maxSdkVersion="27" />
     <!-- Acesso à galeria: Android 13+ usa permissões granulares de mídia -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
