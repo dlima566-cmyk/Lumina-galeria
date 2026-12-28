@@ -1502,6 +1502,107 @@ public class LuminaMediaPlugin extends Plugin {
     }
 
     /**
+     * Exportar vídeo (v2.7.0, Media3 Transformer — ver VideoEditEngine).
+     * Recebe {jobId, items: [{uri, clipStartMs?, clipEndMs?,
+     * imageDurationMs?}], options: {brightness, contrast, saturation,
+     * temperature, filter, text, textStartMs, textEndMs, textPosition,
+     * textColor, cropRatio, cropCenterX, cropCenterY, rotation, mirror,
+     * removeAudio, volume, maxHeight, bitrateKbps, format,
+     * secondsPerPhoto}} e resolve {jobId, uri, path, name, size, note?}
+     * da cópia salva em Movies/Lumina. Progresso pelo evento
+     * "videoExportProgress" {jobId, percent, state}. Um job por vez.
+     */
+    @PluginMethod
+    public void exportVideo(final PluginCall call) {
+        VideoEditEngine.shared().export(getContext(), call.getData(),
+                (jobId, percent, state) -> {
+                    JSObject data = new JSObject();
+                    data.put("jobId", jobId);
+                    data.put("percent", percent);
+                    data.put("state", state);
+                    notifyListeners("videoExportProgress", data);
+                },
+                new VideoEditEngine.Callback() {
+                    @Override
+                    public void onSuccess(JSONObject result) {
+                        call.resolve(jsonToJSObject(result));
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        call.reject(message);
+                    }
+                });
+    }
+
+    /** Cancela a exportação em andamento. Recebe {jobId}; resolve {jobId, cancelled}. */
+    @PluginMethod
+    public void cancelVideoExport(PluginCall call) {
+        String jobId = call.getString("jobId", "");
+        boolean cancelled = VideoEditEngine.shared().cancel(jobId);
+        JSObject ret = new JSObject();
+        ret.put("jobId", jobId);
+        ret.put("cancelled", cancelled);
+        call.resolve(ret);
+    }
+
+    /**
+     * Extrai o áudio (AAC, sem recodificar) para Music/Lumina/*.m4a.
+     * Recebe {uri}; resolve {uri, path, name, size}.
+     */
+    @PluginMethod
+    public void extractAudio(final PluginCall call) {
+        final String uriStr = call.getString("uri");
+        if (uriStr == null || uriStr.isEmpty()) { call.reject("uri ausente"); return; }
+        new Thread(() -> {
+            try {
+                JSONObject result = VideoEditEngine.shared()
+                        .extractAudio(getContext(), uriStr);
+                call.resolve(jsonToJSObject(result));
+            } catch (Exception e) {
+                call.reject("Não foi possível extrair o áudio: " + e.getMessage());
+            }
+        }, "lumina-extract-audio").start();
+    }
+
+    /**
+     * Informações do vídeo para a UI (estimativas/corte).
+     * Recebe {uri}; resolve {durationMs, width, height, rotation,
+     * displayWidth, displayHeight, hasAudio, bitrate, mime}.
+     * width/height são as dimensões gravadas; displayWidth/Height já
+     * consideram a rotação.
+     */
+    @PluginMethod
+    public void getVideoInfo(final PluginCall call) {
+        final String uriStr = call.getString("uri");
+        if (uriStr == null || uriStr.isEmpty()) { call.reject("uri ausente"); return; }
+        new Thread(() -> {
+            try {
+                JSONObject result = VideoEditEngine.shared()
+                        .getVideoInfo(getContext(), uriStr);
+                call.resolve(jsonToJSObject(result));
+            } catch (Exception e) {
+                call.reject("Não foi possível ler as informações do vídeo: "
+                        + e.getMessage());
+            }
+        }, "lumina-video-info").start();
+    }
+
+    /** Converte o JSONObject do VideoEditEngine para JSObject do Capacitor. */
+    private JSObject jsonToJSObject(JSONObject json) {
+        JSObject out = new JSObject();
+        java.util.Iterator<String> keys = json.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            try {
+                out.put(key, json.get(key));
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /**
      * Resposta do diálogo de confirmação de exclusão do Android.
      * O Bridge roteia para cá pelo requestCode (declarado na anotação
      * @CapacitorPlugin). RESULT_OK = usuário confirmou; qualquer outro

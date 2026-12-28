@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="features/freespace.css" />
 <link rel="stylesheet" href="features/map.css" />
 <link rel="stylesheet" href="features/v260.css" />
+<link rel="stylesheet" href="features/v270.css" />
 </head>
 <body>
 <header>
@@ -99,6 +100,9 @@
       <div class="edit-tool-card"><span class="etc-ico">📸</span><strong>Quadro do vídeo</strong><small>Salve um quadro do vídeo como foto</small></div>
       <button class="edit-tool-card edit-tool-btn" id="btnCollageCard" type="button"><span class="etc-ico">🧩</span><strong>Colagem</strong><small>Junte de 2 a 9 fotos numa imagem só</small></button>
       <button class="edit-tool-card edit-tool-btn" id="btnGifCard" type="button"><span class="etc-ico">🎞️</span><strong>GIF de vídeo</strong><small>Trechinho de vídeo virando GIF</small></button>
+      <button class="edit-tool-card edit-tool-btn" id="btnVideoEditCard" type="button"><span class="etc-ico">🎬</span><strong>Editar vídeo</strong><small>Corte, ajuste e salve uma cópia</small></button>
+      <button class="edit-tool-card edit-tool-btn" id="btnMergeCard" type="button"><span class="etc-ico">🧵</span><strong>Juntar vídeos</strong><small>Una vários vídeos num só</small></button>
+      <button class="edit-tool-card edit-tool-btn" id="btnSlideshowCard" type="button"><span class="etc-ico">🎞️</span><strong>Fotos virando vídeo</strong><small>Monte um vídeo com as suas fotos</small></button>
     </div>
     <p class="edit-hint">Toque numa foto para editar ou num vídeo para cortar. O original nunca é alterado — sempre salva uma cópia.</p>
     <div class="filter-chips edit-chips" role="group" aria-label="Filtrar mídia para editar">
@@ -169,13 +173,15 @@
 </div>
 
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Visualizador">
+  <!-- Viewer minimalista (2.7.0): só ícones brancos flutuando sobre a
+       mídia — voltar à esquerda; compartilhar, coração e ⋮ à direita.
+       Sem faixa sólida, sem título e sem botões de zoom (pinça). -->
   <div class="v-top">
-    <button class="v-btn" id="btnCloseViewer" aria-label="Fechar">✕</button>
-    <span class="sp" id="viewerTitle"></span>
-    <button class="v-btn v-fav" id="btnFavHeart" aria-label="Favoritar">🤍</button>
-    <button class="v-btn" id="btnZoomOut" aria-label="Diminuir zoom">−</button>
-    <button class="v-btn" id="btnZoomIn" aria-label="Aumentar zoom">＋</button>
-    <button class="v-btn" id="btnViewerMenu" aria-label="Mais opções" aria-haspopup="true">⋮</button>
+    <button class="v-btn" id="btnCloseViewer" aria-label="Voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H5"/><path d="m11 6-6 6 6 6"/></svg></button>
+    <span class="sp"></span>
+    <button class="v-btn" id="btnShareTop" aria-label="Compartilhar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></button>
+    <button class="v-btn v-fav" id="btnFavHeart" aria-label="Favoritar" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3.1.8 4 2.1C12.9 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9Z"/></svg></button>
+    <button class="v-btn" id="btnViewerMenu" aria-label="Mais opções" aria-haspopup="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="v-dot" cx="12" cy="5" r="1.7"/><circle class="v-dot" cx="12" cy="12" r="1.7"/><circle class="v-dot" cx="12" cy="19" r="1.7"/></svg></button>
   </div>
   <div class="v-stage" id="stage"></div>
   <div class="v-menu" id="viewerMenu" role="menu" aria-label="Opções da mídia">
@@ -184,6 +190,7 @@
     <button class="v-menu-item" id="btnRotate" role="menuitem">⟳ Girar</button>
     <button class="v-menu-item" id="btnEdit" role="menuitem">✏️ Editar</button>
     <button class="v-menu-item" id="btnTrim" role="menuitem">✂️ Cortar vídeo</button>
+    <button class="v-menu-item" id="btnEditVideo" role="menuitem" style="display:none">🎬 Editar vídeo</button>
     <button class="v-menu-item" id="btnGif" role="menuitem" style="display:none">🎞️ Fazer GIF</button>
     <button class="v-menu-item" id="btnWallpaper" role="menuitem" style="display:none">🖼️ Definir como papel de parede</button>
     <button class="v-menu-item" id="btnHide" role="menuitem">🙈 Ocultar</button>
@@ -236,5 +243,6 @@
 <script src="features/map.js"></script>
 <script src="features/grid-pinch.js"></script>
 <script src="features/v260.js"></script>
+<script src="features/v270.js"></script>
 </body>
 </html>

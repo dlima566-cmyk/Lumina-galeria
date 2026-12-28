@@ -1,4 +1,4 @@
-/* Lumina Galeria — Editor de fotos (v2.3.0, feature 1/6).
+/* Lumina Galeria — Editor de fotos (v2.3.0; editor completo na v2.7.0).
    Estilos do modal de edição. Tema escuro do app: fundo #131314,
    superfícies #1F1F1F, bordas #2D2E30, texto #E3E3E3, destaque #A8C7FA.
    Reaproveita as classes .btn/.btn.primary/.btn.ghost de styles.css;
@@ -10,23 +10,43 @@
 .lum-ed-title strong{font-size:16px}
 .lum-ed-title small{font-size:12px;color:#9AA0A6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lum-ed-x{flex-shrink:0;width:38px;height:38px;border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center;font-size:16px}
-.lum-ed-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;background:#000;overflow:hidden;touch-action:none}
-.lum-ed-canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;-webkit-user-select:none;user-select:none}
+.lum-ed-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;background:#000;overflow:hidden;touch-action:none;position:relative}
+.lum-ed-canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .lum-ed-crop-hint{margin:0;font-size:12px;color:#A8C7FA;text-align:center}
-.lum-ed-controls{padding:12px 14px 6px;border-top:1px solid #2D2E30;overflow-y:auto;flex-shrink:0}
+.lum-ed-controls{padding:12px 14px 6px;border-top:1px solid #2D2E30;overflow-y:auto;flex-shrink:1;min-height:0;max-height:52vh}
 .lum-ed-label{font-size:12px;font-weight:700;color:#9AA0A6;text-transform:uppercase;letter-spacing:.04em;margin:10px 0 8px}
 .lum-ed-label:first-child{margin-top:0}
-.lum-ed-presets,.lum-ed-row{display:flex;flex-wrap:wrap;gap:8px}
-.lum-ed-preset.active,.lum-ed-crop.active{background:#2D2E30;border-color:#A8C7FA;color:#A8C7FA}
+.lum-ed-presets,.lum-ed-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.lum-ed-preset.active,.lum-ed-crop.active,.lum-ed-tool.active,.lum-ed-frame.active,.lum-ed-width.active{background:#2D2E30;border-color:#A8C7FA;color:#A8C7FA}
 .lum-ed-sliders{display:flex;flex-direction:column;gap:10px}
 .lum-ed-sliders label{display:flex;align-items:center;gap:10px;font-size:13px;color:#E3E3E3}
 .lum-ed-sliders label input[type=range]{flex:1;min-width:0;accent-color:#A8C7FA}
 .lum-ed-sliders label span{width:44px;text-align:right;font-size:12px;color:#9AA0A6;flex-shrink:0}
 .lum-ed-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px));border-top:1px solid #2D2E30;flex-shrink:0}
-.lum-ed-foot .btn:disabled{opacity:.45;cursor:default}
+.lum-ed-foot .btn:disabled,.lum-ed-controls .btn:disabled{opacity:.45;cursor:default}
 
 /* 2.6.0: antes/depois segurando na foto */
-.lum-ed-stage{position:relative}
 .lum-ed-orig-badge{position:absolute;top:10px;left:10px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;font-weight:700;padding:5px 11px;border-radius:999px;pointer-events:none}
 .lum-ed-hold-hint{text-align:center;color:#9AA0A6;font-size:12px;margin:6px 0 0}
-.lum-ed-canvas{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+
+/* 2.7.0: seções recolhíveis do editor completo */
+.lum-ed-sec{border-top:1px solid #2D2E30;margin-top:12px;padding-top:4px}
+.lum-ed-sec>summary{font-size:13px;font-weight:700;color:#E3E3E3;padding:10px 2px;cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between}
+.lum-ed-sec>summary::-webkit-details-marker{display:none}
+.lum-ed-sec>summary::after{content:'▾';color:#9AA0A6;font-size:14px}
+.lum-ed-sec[open]>summary::after{content:'▴'}
+.lum-ed-sec-hint{font-size:12px;color:#9AA0A6;margin:8px 0 0;line-height:1.45}
+.lum-ed-sec-actions{margin-top:10px}
+.lum-ed-mini{padding:2px 8px;font-size:13px;border-radius:8px;flex-shrink:0}
+.lum-ed-fine label{font-size:13px}
+.lum-ed-swatches{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.lum-ed-swatch{width:34px;height:34px;border-radius:50%;border:2px solid #2D2E30;padding:0;cursor:pointer;flex-shrink:0}
+.lum-ed-swatch.active{border-color:#A8C7FA;box-shadow:0 0 0 2px #131314,0 0 0 4px #A8C7FA}
+.lum-ed-emoji-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+.lum-ed-emoji{background:#1F1F1F;border:1px solid #2D2E30;border-radius:10px;font-size:22px;padding:7px 0;cursor:pointer;line-height:1.2}
+.lum-ed-emoji:active{transform:scale(.94);border-color:#A8C7FA}
+.lum-ed-select-label{display:flex;align-items:center;gap:8px;font-size:13px;color:#E3E3E3}
+.lum-ed-font{background:#1F1F1F;color:#E3E3E3;border:1px solid #2D2E30;border-radius:10px;padding:8px 10px;font-size:13px}
+.lum-ed-check{display:flex;align-items:center;gap:7px;font-size:13px;color:#E3E3E3}
+.lum-ed-check input{width:18px;height:18px;accent-color:#A8C7FA}
+.lum-ed-compress-info{font-size:13px;color:#A8C7FA;margin:10px 0 0;line-height:1.45}

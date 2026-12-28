@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -1444,14 +1444,15 @@ function setupScrubber(){
   handle.addEventListener('pointerup', endScrub);
   handle.addEventListener('pointercancel', endScrub);
 }
-/* ---------- Favorito com coração (2.5.0) ----------
-   Toque duplo no visualizador e o botão 🤍/❤️ do topo alternam o
-   favorito (lumina:favs, como sempre) com o coração animado. O zoom
-   continua na pinça e nos botões +/−. */
+/* ---------- Favorito com coração (2.5.0; ícone SVG na 2.7.0) ----------
+   Toque duplo no visualizador e o coração do topo alternam o favorito
+   (lumina:favs, como sempre) com o coração animado. Favorito = coração
+   preenchido (.fav); senão, só o contorno branco. O zoom é só na pinça. */
 function updateFavHeart(it){
   const b = $('#btnFavHeart'); if(!b) return;
   const fav = !!(it && favs.has(it.id));
-  b.textContent = fav ? '❤️' : '🤍';
+  b.classList.toggle('fav', fav);
+  b.setAttribute('aria-pressed', fav ? 'true' : 'false');
   b.setAttribute('aria-label', fav ? 'Remover dos favoritos' : 'Favoritar');
 }
 function popHeart(){
@@ -1593,7 +1594,7 @@ function setupTrim(){
 
 /* ---------- Visualizador ---------- */
 /* Tela limpa (2.5.2): um toque simples na foto/vídeo esconde TODA a
-   interface do visualizador (barra superior, menu ⋮ e controles do
+   interface do visualizador (ícones do topo, menu ⋮ e a barra do
    vídeo) deixando só a mídia; outro toque traz tudo de volta. O toque
    simples espera 300ms para não brigar com o toque duplo de favoritar:
    se o segundo toque chega dentro da janela, o pendente é cancelado e
@@ -1605,8 +1606,8 @@ function setViewerChrome(hidden){
   const ve = $('#viewer');
   if(ve) ve.classList.toggle('chrome-hidden', viewerChromeHidden);
   if(viewerChromeHidden) closeViewerMenu();
-  const v = $('#stage video');
-  if(v) v.controls = !viewerChromeHidden; // esconder não pausa o vídeo
+  // Esconder a interface não pausa o vídeo; os controles são os da
+  // barra própria (#videoBar), que some junto via .chrome-hidden.
 }
 function cancelPendingTap(){
   if(pendingTapTimer){ clearTimeout(pendingTapTimer); pendingTapTimer = null; }
@@ -1648,19 +1649,130 @@ function persistCurrentVideoPos(){
   const it = currentItem();
   if(v && it && it.type === 'video') saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0);
 }
+/* Barra própria do vídeo (2.7.0, no lugar dos controles nativos):
+   play/pause, velocidade e repetir discretos acima de uma barrinha
+   fina de progresso com tempo atual/total; tocar/arrastar na barrinha
+   faz seek. O contêiner tem pointer-events:none (só botões e barrinha
+   recebem toque), então tocar no degradê em volta continua sendo toque
+   na mídia (tela limpa/deslize), e tocar nos controles nunca alterna. */
+function fmtVideoTime(s){
+  if(!isFinite(s) || s < 0) s = 0;
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? h + ':' + String(m).padStart(2,'0') + ':' + String(sec).padStart(2,'0')
+           : m + ':' + String(sec).padStart(2,'0');
+}
+function syncVideoProgress(v, previewTime){
+  const bar = $('#videoBar'); if(!bar) return;
+  v = v || $('#stage video');
+  if(v && $('#stage video') && $('#stage video') !== v) return; // vídeo trocado
+  const dur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+  const cur = previewTime != null ? previewTime : (v ? (v.currentTime || 0) : 0);
+  const pct = dur ? Math.min(100, Math.max(0, cur / dur * 100)) : 0;
+  const fill = bar.querySelector('#videoProgressFill');
+  if(fill) fill.style.width = pct + '%';
+  const knob = bar.querySelector('#videoProgressKnob');
+  if(knob) knob.style.left = pct + '%';
+  const time = bar.querySelector('#videoTime');
+  if(time) time.textContent = fmtVideoTime(cur) + ' / ' + fmtVideoTime(dur);
+  const prog = bar.querySelector('#videoProgress');
+  if(prog){
+    prog.setAttribute('aria-valuenow', String(Math.round(pct)));
+    prog.setAttribute('aria-valuetext', fmtVideoTime(cur) + ' de ' + fmtVideoTime(dur));
+  }
+  const playBtn = bar.querySelector('#btnVideoPlayPause');
+  if(playBtn){
+    const paused = !v || v.paused || v.ended;
+    const state = paused ? 'play' : 'pause';
+    if(playBtn.dataset.state !== state){
+      playBtn.dataset.state = state;
+      playBtn.innerHTML = paused
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5Z"/></svg>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.6v14H7Z"/><path d="M13.4 5H17v14h-3.6Z"/></svg>';
+      playBtn.setAttribute('aria-label', paused ? 'Reproduzir' : 'Pausar');
+    }
+  }
+  const muteBtn = bar.querySelector('#btnVideoMute');
+  if(muteBtn){
+    const muted = !v || v.muted || v.volume === 0;
+    const state = muted ? 'muted' : 'sound';
+    if(muteBtn.dataset.state !== state){
+      muteBtn.dataset.state = state;
+      muteBtn.innerHTML = muted
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4Z"/><path d="m16 9.5 5 5m0-5-5 5"/></svg>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4Z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>';
+      muteBtn.setAttribute('aria-label', muted ? 'Ativar som' : 'Silenciar');
+      muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    }
+  }
+}
 function ensureVideoBar(){
   let bar = $('#videoBar');
   if(bar) return bar;
   bar = document.createElement('div');
   bar.id = 'videoBar'; bar.hidden = true;
   bar.innerHTML =
-    '<button class="v-bar-btn" id="btnVideoRate" aria-label="Velocidade do vídeo">1x</button>' +
-    '<button class="v-bar-btn" id="btnVideoLoop" aria-label="Repetir vídeo" aria-pressed="false">🔁 Repetir</button>' +
-    '<span class="v-bar-note" id="videoResumeNote"></span>';
+    '<div class="v-video-tools">' +
+      '<button class="v-bar-btn v-play-btn" id="btnVideoPlayPause" aria-label="Pausar"></button>' +
+      '<button class="v-bar-btn v-play-btn v-mute-btn" id="btnVideoMute" aria-label="Silenciar" aria-pressed="false"></button>' +
+      '<span class="v-bar-note" id="videoResumeNote"></span>' +
+      '<span class="v-tools-sp"></span>' +
+      '<button class="v-bar-btn" id="btnVideoRate" aria-label="Velocidade do vídeo">1x</button>' +
+      '<button class="v-bar-btn" id="btnVideoLoop" aria-label="Repetir vídeo" aria-pressed="false">🔁 Repetir</button>' +
+    '</div>' +
+    '<div class="v-progress" id="videoProgress" role="slider" tabindex="0" aria-label="Posição do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+      '<div class="v-progress-track"><div class="v-progress-fill" id="videoProgressFill"></div><div class="v-progress-knob" id="videoProgressKnob"></div></div>' +
+    '</div>' +
+    '<div class="v-video-time"><span id="videoTime">0:00 / 0:00</span></div>';
   const viewer = $('#viewer');
   if(viewer) viewer.appendChild(bar);
-  // Toque na barra nunca alterna a tela limpa.
+  // Toque nos controles nunca alterna a tela limpa.
   bar.addEventListener('pointerdown', (e)=>{ e.stopPropagation(); cancelPendingTap(); lastTap = 0; });
+  bar.querySelector('#btnVideoPlayPause').onclick = ()=>{
+    const v = $('#stage video'); if(!v) return;
+    if(v.paused || v.ended){
+      if(v.ended) { try{ v.currentTime = 0; }catch(e){} }
+      const pr = v.play(); if(pr && pr.catch) pr.catch(()=>{});
+    } else v.pause();
+    syncVideoProgress(v);
+  };
+  bar.querySelector('#btnVideoMute').onclick = ()=>{
+    const v = $('#stage video'); if(!v) return;
+    v.muted = !(v.muted || v.volume === 0);
+    if(!v.muted && v.volume === 0) v.volume = 1;
+    syncVideoProgress(v);
+  };
+  // Seek: tocar ou arrastar na barrinha (o estado play/pause não muda).
+  const prog = bar.querySelector('#videoProgress');
+  let scrubbing = false;
+  const seekTo = (e)=>{
+    const v = $('#stage video');
+    if(!v || !isFinite(v.duration) || v.duration <= 0) return;
+    const r = prog.getBoundingClientRect();
+    if(!r.width) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const t = ratio * v.duration;
+    try{ v.currentTime = t; }catch(err){}
+    syncVideoProgress(v, t);
+  };
+  prog.addEventListener('pointerdown', (e)=>{
+    scrubbing = true;
+    try{ prog.setPointerCapture(e.pointerId); }catch(err){}
+    seekTo(e);
+  });
+  prog.addEventListener('pointermove', (e)=>{ if(scrubbing) seekTo(e); });
+  const endScrub = ()=>{ scrubbing = false; syncVideoProgress(); };
+  prog.addEventListener('pointerup', endScrub);
+  prog.addEventListener('pointercancel', endScrub);
+  prog.addEventListener('keydown', (e)=>{
+    const v = $('#stage video'); if(!v) return;
+    if(e.key === 'ArrowRight' || e.key === 'ArrowLeft'){
+      e.preventDefault();
+      const d = isFinite(v.duration) ? v.duration : 0;
+      try{ v.currentTime = Math.min(d || 1e9, Math.max(0, (v.currentTime || 0) + (e.key === 'ArrowRight' ? 5 : -5))); }catch(err){}
+      syncVideoProgress(v);
+    }
+  });
   bar.querySelector('#btnVideoRate').onclick = ()=>{
     const rates = [0.5, 1, 1.5, 2];
     videoRate = rates[(rates.indexOf(videoRate) + 1) % rates.length];
@@ -1690,6 +1802,7 @@ function setupVideoExtras(v, it){
   const bar = ensureVideoBar();
   bar.hidden = false;
   syncVideoBar();
+  syncVideoProgress(v);
   const note = bar.querySelector('#videoResumeNote');
   if(note) note.textContent = '';
   v.playbackRate = videoRate;
@@ -1704,17 +1817,23 @@ function setupVideoExtras(v, it){
     } else if(pos){
       saveVideoPos(it.id, 0, dur); // perto do fim: começa do início
     }
+    syncVideoProgress(v);
   };
   if(v.readyState >= 1) resume();
   else v.addEventListener('loadedmetadata', resume, {once:true});
+  v.addEventListener('loadedmetadata', ()=>syncVideoProgress(v));
+  v.addEventListener('durationchange', ()=>syncVideoProgress(v));
+  v.addEventListener('play', ()=>syncVideoProgress(v));
+  v.addEventListener('seeked', ()=>syncVideoProgress(v));
   v.addEventListener('timeupdate', ()=>{
+    syncVideoProgress(v);
     const now = Date.now();
     if(now - lastSaved < 2000) return;
     lastSaved = now;
     saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0);
   });
-  v.addEventListener('pause', ()=>saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0));
-  v.addEventListener('ended', ()=>{ if(!v.loop) saveVideoPos(it.id, 0, v.duration || 0); });
+  v.addEventListener('pause', ()=>{ saveVideoPos(it.id, v.currentTime || 0, v.duration || it.duration || 0); syncVideoProgress(v); });
+  v.addEventListener('ended', ()=>{ if(!v.loop) saveVideoPos(it.id, 0, v.duration || 0); syncVideoProgress(v); });
 }
 function hideVideoBar(){
   const bar = $('#videoBar');
@@ -1730,12 +1849,11 @@ function showViewerItem(list){
   list = list || currentList();
   const it=list[viewerIndex]; if(!it) return;
   resetViewerChrome(); // mídia nova (abrir/trocar) sempre com a interface visível
-  $('#viewerTitle').textContent = it.name + ' • ' + fmtDate(it.date);
   $('#btnFav').textContent = favs.has(it.id) ? '★ Favorito' : '☆ Favorito';
   updateFavHeart(it);
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.textContent = hidden.has(it.id) ? '👁 Mostrar' : '🙈 Ocultar';
   // Item da Lixeira: sem "Ocultar" nem "Excluir" (já está na Lixeira);
-  // aparece "Restaurar". Compartilhar, Favorito e zoom continuam valendo.
+  // aparece "Restaurar". Compartilhar e Favorito continuam valendo.
   const inTrash = trash.some(t=>t.id===it.id);
   if(hideBtn) hideBtn.style.display = inTrash ? 'none' : '';
   const delBtn=$('#btnDelete'); if(delBtn) delBtn.style.display = inTrash ? 'none' : '';
@@ -1797,7 +1915,7 @@ function showViewerItem(list){
     clampPan(); applyZoom();
   };
   stage._setZoom=setZoom;
-  /* Animação suave (toque duplo e botões +/-): interpola o zoom em
+  /* Animação suave do zoom (ex.: voltar a 1x): interpola o zoom em
      escala logarítmica, ancorado no ponto focal, sem transição CSS. */
   let zoomAnim=null;
   const animateZoom=(target,cx,cy)=>{
@@ -1813,15 +1931,15 @@ function showViewerItem(list){
   stage._animateZoom=animateZoom;
   fullSrc(it).then(src=>{
     if(it.type==='video'){
-      const v=document.createElement('video'); v.controls=!viewerChromeHidden; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
+      const v=document.createElement('video'); v.controls=false; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
       if(!src) v.outerHTML='';
       stage.appendChild(v); if(!src) stage.innerHTML='<p style="color:#94A3B8;padding:20px">Não foi possível abrir este vídeo. Verifique a permissão de mídia.</p>';
       else {
         setupVideoExtras(v, it);
         // Autoplay com som (a abertura veio de um toque); se o WebView
-        // recusar, tenta mudo; se ainda recusar, os controles ficam para
-        // o usuário tocar no play — nunca trava a tela.
-        const p=v.play(); if(p && p.catch) p.catch(()=>{ v.muted=true; const q=v.play(); if(q && q.catch) q.catch(()=>{}); });
+        // recusar, tenta mudo; se ainda recusar, o play da barra própria
+        // fica para o usuário tocar — nunca trava a tela.
+        const p=v.play(); if(p && p.catch) p.catch(()=>{ v.muted=true; syncVideoProgress(v); const q=v.play(); if(q && q.catch) q.catch(()=>{}); });
       }
     } else {
       const img=document.createElement('img'); img.src=src||''; img.alt=it.name; stage.appendChild(img);
@@ -1833,16 +1951,17 @@ function showViewerItem(list){
   // ponto entre os dedos e arrasta junto; 1 dedo arrasta quando
   // ampliado; em 1x, deslize horizontal troca de item e deslize para
   // BAIXO fecha o visualizador (a mídia acompanha o dedo e o fundo
-  // clareia); toque duplo favorita com coração (2.5.0 — o zoom fica na
-  // pinça e nos botões +/−). Segundo dedo cancela deslize/fechar; sair
-  // um dedo da pinça reancora o arrasto sem salto; pointercancel é
-  // tratado igual a soltar, nada fica preso. Em vídeo, gestos que
-  // começam na faixa dos controles (embaixo) não fecham nem favoritam.
+  // clareia); toque duplo favorita com coração (2.5.0 — o zoom é só na
+  // pinça). Segundo dedo cancela deslize/fechar; sair um dedo da pinça
+  // reancora o arrasto sem salto; pointercancel é tratado igual a
+  // soltar, nada fica preso. Os controles do vídeo (barra própria) têm
+  // pointer-events só nos botões/barrinha e param a propagação, então
+  // gestos neles nunca chegam aqui; no degradê em volta, valem como
+  // gesto na mídia.
   const pointers=new Map();
   let sx=0, sy=0, lx=0, ly=0, moved=0, downAt=0, hadPinch=false;
   let pinchD0=0, pinchZoom0=1, pinchMid=null;
   let axisLock=null; // null | 'h' (trocar item) | 'dismiss' (fechar)
-  let downInControls=false;
   const viewerEl=$('#viewer');
   const resetDismiss=(animate)=>{
     dismissY=0; dismissScale=1;
@@ -1863,10 +1982,6 @@ function showViewerItem(list){
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pointers.size===1){
       sx=lx=e.clientX; sy=ly=e.clientY; moved=0; downAt=Date.now(); hadPinch=false; axisLock=null;
-      const sr=stage.getBoundingClientRect();
-      // Com a tela limpa não há controles: toque em qualquer lugar,
-      // inclusive embaixo, traz a interface de volta.
-      downInControls = it.type==='video' && !viewerChromeHidden && e.clientY > sr.bottom - 72;
     }
     else if(pointers.size===2){
       cancelPendingTap(); lastTap=0; // pinça nunca alterna a interface
@@ -1888,7 +2003,7 @@ function showViewerItem(list){
       moved=Math.max(moved, Math.abs(e.clientX-sx)+Math.abs(e.clientY-sy));
       if(moved>12){ cancelPendingTap(); lastTap=0; } // arrasto/pan/deslize não é toque
       if(zoom>1){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
-      else if(!downInControls){
+      else {
         const tx=e.clientX-sx, ty=e.clientY-sy;
         if(!axisLock && Math.max(Math.abs(tx),Math.abs(ty))>14){
           axisLock = (ty>0 && Math.abs(ty)>Math.abs(tx)) ? 'dismiss' : 'h';
@@ -1924,7 +2039,6 @@ function showViewerItem(list){
     if(zoom<1.05 && zoom>1){ animateZoom(1); return; }
     if(cancelled || hadPinch) return;
     if(moved<12 && Date.now()-downAt<350){
-      if(downInControls) return; // faixa dos controles do vídeo: play/seek, sem alternar
       if(isViewerMenuOpen()){ cancelPendingTap(); lastTap=0; return; } // toque só fecha o menu ⋮
       const now=Date.now();
       if(now-lastTap<300){
@@ -2391,8 +2505,6 @@ async function init(){
   });
   $('#btnPrev').onclick=()=>navViewer(-1);
   $('#btnNext').onclick=()=>navViewer(1);
-  $('#btnZoomIn').onclick=()=>{ const st=$('#stage'); if(st._animateZoom) st._animateZoom(Math.min(5,zoom*1.5)); };
-  $('#btnZoomOut').onclick=()=>{ const st=$('#stage'); if(st._animateZoom) st._animateZoom(Math.max(1,zoom/1.5)); };
   const rotBtn=$('#btnRotate'); if(rotBtn) rotBtn.onclick=()=>{ rot=(rot+90)%360; const st=$('#stage'); if(st._clampPan) st._clampPan(); if(st._applyZoom) st._applyZoom(); };
   const hideBtn=$('#btnHide'); if(hideBtn) hideBtn.onclick=()=>toggleHideCurrent();
   const vaultBtn=$('#btnVault'); if(vaultBtn) vaultBtn.onclick=()=>{ if(window.LuminaVault) LuminaVault.moveCurrentToVault(); };
@@ -2401,6 +2513,8 @@ async function init(){
   const heartBtn=$('#btnFavHeart'); if(heartBtn) heartBtn.onclick=()=>toggleFavCurrent(true);
   const trimBtn=$('#btnTrim'); if(trimBtn) trimBtn.onclick=()=>{ const it=currentItem(); if(it) openTrim(it); };
   $('#btnShare').onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
+  // Compartilhar do topo (2.7.0): mesma função do item do menu ⋮.
+  const shareTopBtn=$('#btnShareTop'); if(shareTopBtn) shareTopBtn.onclick=()=>{ const it=currentItem(); if(it) shareItems([it]); };
   $('#btnDetails').onclick=()=>showDetails(currentItem());
   $('#btnDelete').onclick=()=>{ const it=currentItem(); if(it) deleteItems([it]); };
   const resBtn=$('#btnRestore'); if(resBtn) resBtn.onclick=()=>{ const it=currentItem(); if(!it) return; closeViewer(); restoreTrashItem(it); };

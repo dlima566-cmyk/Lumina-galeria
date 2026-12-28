@@ -78,19 +78,28 @@ main.wrap{padding-bottom:104px}
 .kv dt{color:var(--muted)} .kv dd{margin:0;word-break:break-word}
 #viewer{position:fixed;inset:0;z-index:80;background:#000;display:none;flex-direction:column}
 #viewer.open{display:flex}
-/* Barra superior como overlay sobre a mídia (2.5.2): assim a foto/vídeo
-   ocupa a tela toda e, no toque que limpa a tela, ela sai sem deixar
-   faixa preta — só a mídia mesmo. */
-.v-top{position:absolute;top:0;left:0;right:0;z-index:84;display:flex;align-items:center;gap:8px;padding:10px 12px;background:rgba(0,0,0,.7);transition:opacity .26s var(--ease),transform .26s var(--ease)}
+/* Viewer minimalista (2.7.0): sem faixa sólida nem título — só ícones
+   brancos flutuando sobre a mídia, com degradê escuro bem leve no topo
+   e sombra nos ícones para ler em foto clara. O contêiner não recebe
+   toque (pointer-events:none); só os botões, então tocar entre os
+   ícones continua sendo toque na mídia (tela limpa/deslize). */
+.v-top{position:absolute;top:0;left:0;right:0;z-index:84;display:flex;align-items:center;gap:2px;padding:calc(6px + env(safe-area-inset-top,0px)) 8px 30px;background:linear-gradient(to bottom,rgba(0,0,0,.38),rgba(0,0,0,0));pointer-events:none;transition:opacity .26s var(--ease),transform .26s var(--ease)}
 #viewer.chrome-hidden .v-top{opacity:0;transform:translateY(-14px);pointer-events:none}
 #viewer.chrome-hidden .v-menu{display:none;pointer-events:none}
-.v-top .sp{flex:1;color:#CBD5E1;font-size:13px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.v-btn{background:rgba(255,255,255,.12);border:0;color:#fff;width:38px;height:38px;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center}
+.v-top .sp{flex:1}
+.v-btn{background:transparent;border:0;color:#fff;width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;filter:drop-shadow(0 1px 3px rgba(0,0,0,.65))}
+#viewer:not(.chrome-hidden) .v-btn{pointer-events:auto}
+.v-btn:active{background:rgba(255,255,255,.18)}
+.v-btn svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.v-btn svg .v-dot{fill:currentColor;stroke:none}
+/* Coração: contorno branco; favorito = preenchido vermelho. */
+#btnFavHeart.fav{color:#FF3B5C}
+#btnFavHeart.fav svg{fill:currentColor}
 .v-stage{flex:1;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative;touch-action:none}
 .v-stage img,.v-stage video{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;will-change:transform;-webkit-user-drag:none;user-select:none}
 /* Menu ⋮ do visualizador: as ações que ficavam na barra de baixo (.v-bottom,
    removida) agora vivem aqui, escondidas — abre pelo botão ⋮ no topo. */
-.v-menu{position:absolute;top:60px;right:12px;z-index:85;display:none;flex-direction:column;min-width:190px;background:#2D2E30;border:1px solid #3C4043;border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.6)}
+.v-menu{position:absolute;top:calc(60px + env(safe-area-inset-top,0px));right:12px;max-height:calc(100dvh - 76px);overflow:auto;z-index:85;display:none;flex-direction:column;min-width:190px;background:#2D2E30;border:1px solid #3C4043;border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.6)}
 .v-menu.open{display:flex}
 .v-menu-item{background:transparent;border:0;color:#E3E3E3;text-align:left;font-size:14px;padding:11px 12px;border-radius:8px;cursor:pointer}
 .v-menu-item:hover,.v-menu-item:active{background:rgba(255,255,255,.1)}
@@ -242,8 +251,7 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 #scrubber.dragging .scrub-handle{opacity:1;transform:translateY(-50%) scale(1.12)}
 .scrub-bubble{position:absolute;right:48px;top:0;transform:translateY(-50%);background:var(--accent);color:#131314;font-size:15px;font-weight:800;padding:10px 16px;border-radius:999px;white-space:nowrap;box-shadow:0 8px 22px rgba(0,0,0,.5);opacity:0;transition:opacity .15s ease}
 #scrubber.dragging .scrub-bubble{opacity:1}
-/* Coração do toque duplo / botão de favorito */
-.v-btn.v-fav{font-size:16px}
+/* Coração animado do toque duplo */
 #heartPop{position:fixed;inset:0;z-index:86;display:flex;align-items:center;justify-content:center;font-size:110px;pointer-events:none;text-shadow:0 10px 34px rgba(0,0,0,.6)}
 #heartPop[hidden]{display:none}
 #heartPop.pop{animation:lum-heart .75s ease forwards}
@@ -371,12 +379,29 @@ body.selecting-mode .tile.selected .check{background:var(--accent);border-color:
 .peek-media img,.peek-media video{width:100%;max-height:62vh;object-fit:contain;border-radius:12px;display:block;background:#000}
 .peek-name{margin-top:10px;font-size:13px;font-weight:600;color:#E3E3E3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .peek-hint{margin-top:2px;font-size:12px;color:#9AA0A6}
-#videoBar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:86;display:flex;gap:8px;align-items:center;background:rgba(45,46,48,.92);border:1px solid #3C4043;border-radius:999px;padding:6px 8px;box-shadow:0 10px 28px rgba(0,0,0,.5);transition:opacity .26s ease,transform .26s ease;max-width:94vw}
+/* Barra própria do vídeo (2.7.0): degradê leve embaixo, play/pause +
+   velocidade/repetir discretos acima da barrinha fina de progresso com
+   tempo atual/total. Contêiner sem pointer-events: só botões e a
+   barrinha recebem toque; o resto é gesto na mídia. Some inteira no
+   toque que limpa a tela (.chrome-hidden), sem pausar o vídeo. */
+#videoBar{position:absolute;left:0;right:0;bottom:0;z-index:86;display:flex;flex-direction:column;gap:0;padding:34px 18px calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(to top,rgba(0,0,0,.45),rgba(0,0,0,0));pointer-events:none;transition:opacity .26s ease,transform .26s ease}
 #videoBar[hidden]{display:none}
-#viewer.chrome-hidden #videoBar{opacity:0;transform:translateX(-50%) translateY(14px);pointer-events:none}
-.v-bar-btn{background:transparent;border:1px solid #5F6368;color:#E3E3E3;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:700;cursor:pointer}
-.v-bar-btn.active{background:var(--accent);border-color:var(--accent);color:#131314}
-.v-bar-note{font-size:12px;color:#BDC1C6;white-space:nowrap}
+#viewer.chrome-hidden #videoBar{opacity:0;transform:translateY(14px);pointer-events:none}
+#viewer:not(.chrome-hidden) #videoBar .v-bar-btn,#viewer:not(.chrome-hidden) #videoBar .v-progress{pointer-events:auto}
+.v-video-tools{display:flex;align-items:center;gap:8px}
+.v-tools-sp{flex:1}
+.v-bar-btn{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:999px;min-height:40px;padding:8px 13px;font-size:13px;font-weight:700;cursor:pointer;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.v-bar-btn.active{background:var(--accent);border-color:var(--accent);color:#131314;text-shadow:none}
+.v-play-btn{width:48px;height:48px;min-height:48px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 1px 3px rgba(0,0,0,.65))}
+.v-play-btn svg{width:27px;height:27px;fill:currentColor;stroke:none;pointer-events:none}
+.v-mute-btn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.v-progress{height:30px;display:flex;align-items:center;cursor:pointer;touch-action:none;outline:0}
+.v-progress-track{position:relative;width:100%;height:3px;border-radius:999px;background:rgba(255,255,255,.35);box-shadow:0 1px 3px rgba(0,0,0,.45)}
+.v-progress:focus-visible .v-progress-track{box-shadow:0 0 0 2px rgba(255,255,255,.8)}
+.v-progress-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:999px;background:#fff}
+.v-progress-knob{position:absolute;top:50%;left:0;width:13px;height:13px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.55)}
+.v-video-time{color:#fff;font-size:13px;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,.7);padding-left:2px}
+.v-bar-note{font-size:12px;color:rgba(255,255,255,.88);white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,.7)}
 .v-bar-note:empty{display:none}
 .t-days{font-weight:700;color:var(--accent)}
 .edit-tool-btn{cursor:pointer;text-align:left;font:inherit;color:inherit;width:100%}
