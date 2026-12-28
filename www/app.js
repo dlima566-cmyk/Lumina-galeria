@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -262,6 +262,7 @@ const MAX_THUMB_CONCURRENCY = 6;
 const MAX_THUMB_CACHE = 400;
 let renderedIds = [];       // ids dos tiles já montados no DOM, em ordem
 let pageTarget = PAGE_SIZE; // quantos tiles o usuário já pediu (rolagem)
+let gridCascadeDone = false; // cascata/fade da grade: só na primeira pintura (2.5.2)
 let lastGroupLabel = '';
 let scanToken = 0;          // invalida lotes em segundo plano de scans antigos
 let backgroundScanning = false;
@@ -500,8 +501,12 @@ async function ensurePermissionsAndScan(){
   if(!isNative() || scanning) return;
   const token = ++scanToken;
   scanning = true; loadingMedia = true;
-  if(!items.length){ hintEl.hidden = false; hintEl.textContent = 'Carregando todas as fotos e vídeos do aparelho automaticamente…'; }
-  render();
+  if(!items.length){
+    hintEl.hidden = false; hintEl.textContent = 'Carregando todas as fotos e vídeos do aparelho automaticamente…';
+    render(); // skeleton só quando não há nada em cache para mostrar
+  }
+  // Com cache na tela, o scan roda em silêncio: nada de remontar a grade
+  // no início (era uma das "atualizações" visíveis ao abrir, 2.5.2).
   try{
     let st = await getPermState();
     if(st.state !== 'granted'){
@@ -521,9 +526,10 @@ async function ensurePermissionsAndScan(){
     lastScanAt = Date.now();
     mediaScanned = true;
     // Primeira leva na tela imediatamente — o usuário já pode rolar e abrir fotos.
+    // Diff sobre o cache: scan idêntico não repinta nada (2.5.2).
     loadingMedia = false; scanning = false;
     updatePermBanner();
-    render();
+    renderDataUpdate();
     if(r.ok) saveCachedIndex();
     if(!r.ok){
       console.error('Lumina: scan falhou', r.reason, diagLine());
@@ -546,7 +552,7 @@ async function ensurePermissionsAndScan(){
         await new Promise(res=>setTimeout(res, 0)); // cede a vez para a UI
       }
       backgroundScanning = false;
-      if(token === scanToken){ updateScanHint(true); render(); saveCachedIndex(); }
+      if(token === scanToken){ flushScanUiUpdate(); updateScanHint(true); renderDataUpdate(); saveCachedIndex(); }
     } else {
       updateScanHint(true);
     }
@@ -558,13 +564,28 @@ async function ensurePermissionsAndScan(){
 /* Lote em segundo plano chegou: atualiza contagem/álbuns e completa a grade
    até onde o usuário já rolou, SEM reconstruir os tiles que já estão na tela.
    Só reconstrói tudo se o começo da lista mudou (ex.: outra ordenação). */
+let scanUiPending = false, scanUiRaf = null;
 function onScanBatchAdded(){
+  // Coalesce lotes próximos numa atualização só por quadro (2.5.2).
+  if(scanUiPending) return;
+  scanUiPending = true;
+  const run = ()=>{ scanUiPending = false; scanUiRaf = null; applyScanBatchUi(); };
+  if(window.requestAnimationFrame) scanUiRaf = requestAnimationFrame(run);
+  else scanUiRaf = setTimeout(run, 16);
+}
+function flushScanUiUpdate(){
+  if(!scanUiPending) return;
+  if(scanUiRaf && window.cancelAnimationFrame) cancelAnimationFrame(scanUiRaf);
+  scanUiPending = false; scanUiRaf = null;
+  applyScanBatchUi();
+}
+function applyScanBatchUi(){
   const list = visibleItems();
   updateCounts(list);
   renderAlbums();
   const prefixOk = renderedIds.length===0 || renderedIds.every((id,i)=>list[i] && list[i].id===id);
   if(prefixOk){ appendPage(list); }
-  else { render(); }
+  else { renderDataUpdate(); }
   updateScanHint(false);
 }
 /* Re-escaneia quando o app volta ao primeiro plano (ex.: o usuário mudou
@@ -794,6 +815,7 @@ async function importFiles(fileList){
 function videoDuration(url){ return new Promise((res,rej)=>{ const v=document.createElement('video'); v.preload='metadata'; v.onloadedmetadata=()=>res(v.duration||0); v.onerror=()=>rej(new Error('video')); v.src=url; }); }
 function imageSize(url){ return new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>res({w:im.naturalWidth,h:im.naturalHeight}); im.onerror=()=>rej(new Error('img')); im.src=url; }); }
 async function loadImported(){
+  let added = 0;
   try{
     const recs = await idbAll();
     for(const r of recs){
@@ -801,8 +823,10 @@ async function loadImported(){
       if(items.some(x=>x.id===r.id)) continue;
       const url = URL.createObjectURL(r.blob); blobUrls.set(r.id,url);
       items.push({id:r.id,name:r.name,type:r.type,mime:r.mime,size:r.size,date:r.date,width:r.width||0,height:r.height||0,duration:r.duration||0,album:r.album||'Importados',source:'imported',uri:'',path:'',blobUrl:url});
+      added++;
     }
   }catch(e){ console.warn('Não foi possível carregar importados', e); }
+  return added;
 }
 
 /* ---------- Filtragem / ordenação / render ---------- */
@@ -899,12 +923,14 @@ function renderAlbums(){
 function makeTile(it, idx){
   const btn=document.createElement('button');
   btn.className='tile'+(selected.has(it.id)?' selected':''); btn.dataset.id=it.id;
-  if(idx < 24) btn.style.animationDelay = (idx * 16) + 'ms';
+  if(idx < 24 && !gridCascadeDone) btn.style.animationDelay = (idx * 16) + 'ms';
   btn.setAttribute('aria-label', it.name);
   btn.innerHTML = `<span class="ph">${it.type==='video'?'🎬':'🖼️'}</span>` +
     (it.type==='video' && it.duration ? `<span class="badge">▶ ${fmtDur(it.duration)}</span>` : it.type==='video' ? `<span class="badge">▶ Vídeo</span>` : '') +
     `<span class="fav" style="display:${favs.has(it.id)?'flex':'none'}">★</span><span class="check">✓</span>`;
-  btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { openViewer(idx); } };
+  // Índice calculado na hora do toque: com o diff da grade (2.5.2) um tile
+  // reaproveitado pode mudar de posição quando entra/sai um item.
+  btn.onclick=()=>{ if(lpFired){ lpFired=false; return; } if(selecting){ toggleSelect(it.id); } else { const cur=visibleItems().findIndex(x=>x.id===it.id); openViewer(cur>=0?cur:idx); } };
   // Segurar na imagem (~450ms, sem mover o dedo) marca/desmarca o item.
   // Mover o dedo mais de ~12px cancela: rolar a grade nunca marca sem querer.
   let lpTimer=null, lpFired=false, lpX=0, lpY=0;
@@ -937,12 +963,110 @@ function appendPage(list){
   }
   ensureSentinel(list);
 }
-function render(){
+/* Parte comum do fim de um render (contagens, barras, assinatura). */
+function finishRender(list){
+  updateSelectBar();
+  updateSearchPill();
+  updateSearchCount(list);
+  renderMemories();
+  lastGridSignature = gridSignature();
+  updateScrubberVisibility();
+  if(currentTab === 'colecoes') renderCollections();
+  else if(currentTab === 'biblioteca') renderLibrary();
+  else if(currentTab === 'editar') renderEditTab();
+}
+/* Atualização de DADOS (scan/cache/lotes/resume) sem piscar (2.5.2):
+   se o que está na tela já é exatamente o começo da lista nova, não
+   mexe em nenhum nó (miniaturas, scroll e tiles preservados). Se algo
+   entrou/saiu/mudou de lugar, aplica só o diff reaproveitando os nós
+   existentes — nunca reconstrói a grade inteira. */
+function renderDataUpdate(){
   updateFooter();
-  grid.classList.remove('grid-in'); void grid.offsetWidth; grid.classList.add('grid-in');
   const list = visibleItems();
   updateCounts(list);
   renderAlbums();
+  if(!list.length || !renderedIds.length){ render(); return; }
+  const target = Math.min(list.length, Math.max(pageTarget, renderedIds.length));
+  const desired = list.slice(0, target);
+  const groupByDate = sortKey==='date-desc' || sortKey==='date-asc';
+  const desiredHeads = [];
+  if(groupByDate){
+    let last = '';
+    for(const it of desired){ const l = dateLabel(it.date); if(l !== last){ desiredHeads.push(l); last = l; } }
+  }
+  const sameIds = desired.length === renderedIds.length &&
+    desired.every((it,i)=>it.id === renderedIds[i]);
+  const currentHeads = Array.from(grid.querySelectorAll('.group-head')).map(h=>h.textContent);
+  const sameHeads = desiredHeads.length === currentHeads.length &&
+    desiredHeads.every((l,i)=>l === currentHeads[i]);
+  if(sameIds && sameHeads){
+    ensureSentinel(list);
+    finishRender(list);
+    return; // nada mudou na tela: zero repaint da grade
+  }
+  const scrollY = window.scrollY || 0;
+  const existing = new Map();
+  grid.querySelectorAll('.tile[data-id]').forEach(n=>existing.set(n.dataset.id, n));
+  if(sentinelEl) sentinelEl.remove();
+  const seq = [];
+  let lastLabel = '';
+  desired.forEach((it,i)=>{
+    if(groupByDate){
+      const label = dateLabel(it.date);
+      if(label !== lastLabel){
+        lastLabel = label;
+        const h = document.createElement('div'); h.className='group-head'; h.textContent=label;
+        seq.push(h);
+      }
+    }
+    let node = existing.get(it.id);
+    if(node){
+      existing.delete(it.id);
+      node.setAttribute('aria-label', it.name);
+      node.classList.toggle('selected', selected.has(it.id));
+      const favEl = node.querySelector('.fav');
+      if(favEl) favEl.style.display = favs.has(it.id) ? 'flex' : 'none';
+    } else {
+      node = makeTile(it, i);
+      io.observe(node);
+    }
+    seq.push(node);
+  });
+  lastGroupLabel = lastLabel;
+  // Nós que saíram da lista são descartados; os reaproveitados só mudam
+  // de lugar se a ordem mudou (mover nó não recarrega a miniatura).
+  grid.replaceChildren(...seq);
+  renderedIds = desired.map(it=>it.id);
+  ensureSentinel(list);
+  if((window.scrollY || 0) !== scrollY) window.scrollTo(0, scrollY);
+  finishRender(list);
+}
+function render(){
+  updateFooter();
+  const list = visibleItems();
+  updateCounts(list);
+  renderAlbums();
+  // Skeleton já na tela e ainda sem mídia: não remontar (2.5.2).
+  if(!items.length && loadingMedia && grid.querySelector('.tile.skeleton')){
+    finishRender(list); return;
+  }
+  // Grade já mostra exatamente isto: render repetido vira no-op visual
+  // (era a causa da grade "atualizar" 2-3x ao abrir o app). Favorito/
+  // seleção já atualizam o tile afetado na hora, então assinatura
+  // diferente por isso não justifica remontar.
+  const headsOk = (sortKey==='date-desc' || sortKey==='date-asc')
+    ? true
+    : !grid.querySelector('.group-head');
+  if(list.length && renderedIds.length && headsOk &&
+     renderedIds.length >= Math.min(pageTarget, list.length) &&
+     renderedIds.every((id,i)=>list[i] && list[i].id === id)){
+    ensureSentinel(list);
+    finishRender(list);
+    return;
+  }
+  // Cascata/fade só na primeira pintura com tiles; depois, nunca.
+  const firstPaint = !gridCascadeDone && list.length > 0;
+  grid.classList.toggle('grid-in', firstPaint);
   // grade
   grid.innerHTML='';
   renderedIds=[]; lastGroupLabel='';
@@ -964,16 +1088,10 @@ function render(){
     grid.innerHTML = `<div class="empty"><div class="big">🔍</div><h2>Nada encontrado</h2><p>Ajuste a busca, o filtro ou o álbum selecionado.</p></div>`;
   } else {
     appendPage(list);
+    gridCascadeDone = true; // primeira pintura feita: sem cascata daqui em diante
+    if(firstPaint) setTimeout(()=>grid.classList.remove('grid-in'), 800);
   }
-  updateSelectBar();
-  updateSearchPill();
-  updateSearchCount(list);
-  renderMemories();
-  lastGridSignature = gridSignature();
-  updateScrubberVisibility();
-  if(currentTab === 'colecoes') renderCollections();
-  else if(currentTab === 'biblioteca') renderLibrary();
-  else if(currentTab === 'editar') renderEditTab();
+  finishRender(list);
 }
 /* Atualiza SÓ o tile afetado (seleção/favorito) — sem reconstruir a grade. */
 function updateTileState(id){
@@ -1272,6 +1390,28 @@ function setupTrim(){
 }
 
 /* ---------- Visualizador ---------- */
+/* Tela limpa (2.5.2): um toque simples na foto/vídeo esconde TODA a
+   interface do visualizador (barra superior, menu ⋮ e controles do
+   vídeo) deixando só a mídia; outro toque traz tudo de volta. O toque
+   simples espera 300ms para não brigar com o toque duplo de favoritar:
+   se o segundo toque chega dentro da janela, o pendente é cancelado e
+   só o favorito acontece, sem a interface piscar. Trocar de mídia,
+   fechar e reabrir sempre voltam com a interface visível. */
+let viewerChromeHidden = false, pendingTapTimer = null;
+function setViewerChrome(hidden){
+  viewerChromeHidden = !!hidden;
+  const ve = $('#viewer');
+  if(ve) ve.classList.toggle('chrome-hidden', viewerChromeHidden);
+  if(viewerChromeHidden) closeViewerMenu();
+  const v = $('#stage video');
+  if(v) v.controls = !viewerChromeHidden; // esconder não pausa o vídeo
+}
+function cancelPendingTap(){
+  if(pendingTapTimer){ clearTimeout(pendingTapTimer); pendingTapTimer = null; }
+}
+function resetViewerChrome(){
+  cancelPendingTap(); lastTap = 0; setViewerChrome(false);
+}
 function openViewer(idx, list, fromTrash){
   viewerList = list || null; viewerFromTrash = !!fromTrash;
   const l=currentList(); if(!l.length) return;
@@ -1281,6 +1421,7 @@ function openViewer(idx, list, fromTrash){
 function showViewerItem(list){
   list = list || currentList();
   const it=list[viewerIndex]; if(!it) return;
+  resetViewerChrome(); // mídia nova (abrir/trocar) sempre com a interface visível
   $('#viewerTitle').textContent = it.name + ' • ' + fmtDate(it.date);
   $('#btnFav').textContent = favs.has(it.id) ? '★ Favorito' : '☆ Favorito';
   updateFavHeart(it);
@@ -1357,7 +1498,7 @@ function showViewerItem(list){
   stage._animateZoom=animateZoom;
   fullSrc(it).then(src=>{
     if(it.type==='video'){
-      const v=document.createElement('video'); v.controls=true; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
+      const v=document.createElement('video'); v.controls=!viewerChromeHidden; v.playsInline=true; v.src=src||''; v.style.maxHeight='100%';
       if(!src) v.outerHTML='';
       stage.appendChild(v); if(!src) stage.innerHTML='<p style="color:#94A3B8;padding:20px">Não foi possível abrir este vídeo. Verifique a permissão de mídia.</p>';
       else {
@@ -1407,9 +1548,12 @@ function showViewerItem(list){
     if(pointers.size===1){
       sx=lx=e.clientX; sy=ly=e.clientY; moved=0; downAt=Date.now(); hadPinch=false; axisLock=null;
       const sr=stage.getBoundingClientRect();
-      downInControls = it.type==='video' && e.clientY > sr.bottom - 72;
+      // Com a tela limpa não há controles: toque em qualquer lugar,
+      // inclusive embaixo, traz a interface de volta.
+      downInControls = it.type==='video' && !viewerChromeHidden && e.clientY > sr.bottom - 72;
     }
     else if(pointers.size===2){
+      cancelPendingTap(); lastTap=0; // pinça nunca alterna a interface
       hadPinch=true; pinchD0=distOf(); pinchZoom0=zoom; pinchMid=midOf();
       if(axisLock==='dismiss') resetDismiss(false);
       axisLock=null;
@@ -1426,6 +1570,7 @@ function showViewerItem(list){
     } else if(pointers.size===1){
       const dx=e.clientX-lx, dy=e.clientY-ly; lx=e.clientX; ly=e.clientY;
       moved=Math.max(moved, Math.abs(e.clientX-sx)+Math.abs(e.clientY-sy));
+      if(moved>12){ cancelPendingTap(); lastTap=0; } // arrasto/pan/deslize não é toque
       if(zoom>1){ e.preventDefault(); panX+=dx; panY+=dy; clampPan(); applyZoom(); }
       else if(!downInControls){
         const tx=e.clientX-sx, ty=e.clientY-sy;
@@ -1463,10 +1608,21 @@ function showViewerItem(list){
     if(zoom<1.05 && zoom>1){ animateZoom(1); return; }
     if(cancelled || hadPinch) return;
     if(moved<12 && Date.now()-downAt<350){
-      if(downInControls) return;
+      if(downInControls) return; // faixa dos controles do vídeo: play/seek, sem alternar
+      if(isViewerMenuOpen()){ cancelPendingTap(); lastTap=0; return; } // toque só fecha o menu ⋮
       const now=Date.now();
-      if(now-lastTap<320){ lastTap=0; toggleFavCurrent(true); }
-      else lastTap=now;
+      if(now-lastTap<300){
+        // Toque duplo: favorita e cancela o toque simples pendente,
+        // para a interface não piscar nem mudar de estado.
+        lastTap=0; cancelPendingTap(); toggleFavCurrent(true);
+      } else {
+        lastTap=now; cancelPendingTap();
+        pendingTapTimer=setTimeout(()=>{
+          pendingTapTimer=null; lastTap=0;
+          const ve=$('#viewer');
+          if(ve && ve.classList.contains('open')) setViewerChrome(!viewerChromeHidden);
+        }, 300);
+      }
     } else if(zoom===1){
       const dx=e.clientX-sx, dy=e.clientY-sy;
       if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)) navViewer(dx<0?1:-1);
@@ -1485,11 +1641,12 @@ function toggleViewerMenu(e){ if(e) e.stopPropagation(); const m=$('#viewerMenu'
 let viewerClosing=false;
 function closeViewer(){
   if(viewerClosing) return;
+  cancelPendingTap(); lastTap=0;
   closeViewerMenu(); stopSlideshow();
   const ve=$('#viewer');
   const v=$('#stage video'); if(v) v.pause();
   const fromTrash=viewerFromTrash; viewerFromTrash=false; viewerList=null;
-  const finish=()=>{ viewerClosing=false; ve.classList.remove('open','closing'); ve.style.background=''; document.body.style.overflow=''; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } };
+  const finish=()=>{ viewerClosing=false; ve.classList.remove('open','closing'); setViewerChrome(false); ve.style.background=''; document.body.style.overflow=''; if(fromTrash){ renderTrashList(); const m=$('#trashModal'); if(m) m.classList.add('open'); } };
   if(!ve.classList.contains('open')){ finish(); return; }
   viewerClosing=true; ve.classList.add('closing');
   setTimeout(finish, 190);
@@ -1885,6 +2042,11 @@ async function init(){
   const menuBtn=$('#btnViewerMenu'); if(menuBtn) menuBtn.onclick=(e)=>toggleViewerMenu(e);
   const viewerMenu=$('#viewerMenu');
   if(viewerMenu) viewerMenu.addEventListener('click',(e)=>{ if(e.target.closest('button')) closeViewerMenu(); });
+  // Toque em botão/menu do visualizador nunca alterna a tela limpa —
+  // e cancela um toque simples pendente na mídia.
+  const vTop=document.querySelector('.v-top');
+  if(vTop) vTop.addEventListener('pointerdown',()=>{ cancelPendingTap(); lastTap=0; });
+  if(viewerMenu) viewerMenu.addEventListener('pointerdown',()=>{ cancelPendingTap(); lastTap=0; });
   document.addEventListener('click',(e)=>{
     if(!isViewerMenuOpen()) return;
     if(e.target.closest('#viewerMenu') || e.target.closest('#btnViewerMenu')) return;
@@ -1924,11 +2086,15 @@ async function init(){
   // VOLTAR do Android: volta para a tela anterior em vez de fechar o app.
   setupBackButton();
   // Abertura instantânea: grade do índice em cache enquanto o scan novo
-  // roda em segundo plano e reconcilia com o aparelho.
-  if(isNative() && loadCachedIndex()) render();
+  // roda em segundo plano e reconcilia com o aparelho. UMA pintura só
+  // (2.5.2): sem cache, render normal; com cache, importados entram por
+  // diff e o scan idêntico não repinta nada.
+  const cachedCount = isNative() ? loadCachedIndex() : 0;
+  if(cachedCount) render();
   await purgeExpiredTrash();
-  await loadImported();
-  render();
+  const importedAdded = await loadImported();
+  if(!cachedCount) render();
+  else if(importedAdded) renderDataUpdate();
   // Carrega TODAS as fotos e vídeos do aparelho automaticamente na abertura,
   // pedindo a permissão sozinho quando preciso — sem o usuário selecionar nada.
   if(isNative()){

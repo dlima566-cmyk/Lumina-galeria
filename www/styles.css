@@ -78,7 +78,12 @@ main.wrap{padding-bottom:104px}
 .kv dt{color:var(--muted)} .kv dd{margin:0;word-break:break-word}
 #viewer{position:fixed;inset:0;z-index:80;background:#000;display:none;flex-direction:column}
 #viewer.open{display:flex}
-.v-top{display:flex;align-items:center;gap:8px;padding:10px 12px;background:rgba(0,0,0,.7)}
+/* Barra superior como overlay sobre a mídia (2.5.2): assim a foto/vídeo
+   ocupa a tela toda e, no toque que limpa a tela, ela sai sem deixar
+   faixa preta — só a mídia mesmo. */
+.v-top{position:absolute;top:0;left:0;right:0;z-index:84;display:flex;align-items:center;gap:8px;padding:10px 12px;background:rgba(0,0,0,.7);transition:opacity .26s var(--ease),transform .26s var(--ease)}
+#viewer.chrome-hidden .v-top{opacity:0;transform:translateY(-14px);pointer-events:none}
+#viewer.chrome-hidden .v-menu{display:none;pointer-events:none}
 .v-top .sp{flex:1;color:#CBD5E1;font-size:13px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .v-btn{background:rgba(255,255,255,.12);border:0;color:#fff;width:38px;height:38px;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center}
 .v-stage{flex:1;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative;touch-action:none}
@@ -285,7 +290,10 @@ body.has-nav-pill .nav-item.active .ni-ico{background:transparent}
 /* Grade: reflow suave ao filtrar/buscar + tiles entram em cascata leve */
 #grid.grid-in{animation:lum-grid-in .24s var(--ease)}
 @keyframes lum-grid-in{from{opacity:.25;transform:translateY(6px)}to{opacity:1;transform:none}}
-.tile{transition:transform .18s var(--ease),outline-color .15s ease;animation:lum-tile-in .3s var(--ease) both}
+.tile{transition:transform .18s var(--ease),outline-color .15s ease}
+/* Cascata dos tiles só na primeira pintura da grade (2.5.2): atualização
+   de dados não remonta nem pisca o que já está na tela. */
+#grid.grid-in .tile{animation:lum-tile-in .3s var(--ease) both}
 @keyframes lum-tile-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
 .tile.pressing{transform:scale(.94)}
 .tile img{transition:opacity .38s ease}
