@@ -604,6 +604,10 @@ async function extractAudioFlow(item){
 var editorRoot = null;
 function closeEditor(){
   if(!editorRoot) return;
+  if(editorRoot._cutTimelines){
+    editorRoot._cutTimelines.forEach(function(tl){ try{ tl.destroy(); }catch(e){} });
+    editorRoot._cutTimelines = null;
+  }
   var v = editorRoot.querySelector('video');
   if(v){ try{ v.pause(); }catch(e){} v.removeAttribute('src'); try{ v.load(); }catch(e){} }
   if(editorRoot._onResize) window.removeEventListener('resize', editorRoot._onResize);
@@ -730,12 +734,14 @@ function openEditor(item, opts){
       .map(function(m){ return '<button class="v270-chip" type="button" data-value="' + m[0] + '">' + m[1] + '</button>'; }).join('') +
     '</div>' +
     '<div data-cut-remove hidden>' +
-    sliderHtml('removeStartSec','Remover a partir de',0,0,0.1,0) +
-    sliderHtml('removeEndSec','Até',0,0,0.1,0) +
-    '<p class="v270-note">O trecho entre os dois pontos sai da cópia exportada (o botão Exportar já faz isso junto com os outros ajustes).</p>' +
+    '<div data-remove-timeline></div>' +
+    '<p class="v270-cut-label" data-remove-label role="status"></p>' +
+    '<p class="v270-note">Arraste as alças vermelhas: o trecho hachurado entre elas sai da cópia exportada (o botão Exportar já faz isso junto com os outros ajustes). Arrastar o meio move o trecho inteiro.</p>' +
     '</div>' +
     '<div data-cut-split hidden>' +
-    sliderHtml('splitAtSec','Ponto de divisão',0,0,0.1,0) +
+    '<div data-split-timeline></div>' +
+    '<p class="v270-cut-label" data-split-label role="status"></p>' +
+    '<p class="v270-note">Arraste o ponto na linha do tempo para escolher onde o vídeo se divide; a prévia mostra o quadro daquele instante.</p>' +
     '<button class="v270-btn primary v270-export-btn" type="button" data-act="split"' + (noUri ? ' disabled data-v270-locked="1"' : '') + '>✂️ Dividir em 2 arquivos</button>' +
     '<p class="v270-note">Gera dois vídeos novos (antes e depois do ponto), com os ajustes das outras abas. O texto não vai nas partes.</p>' +
     '</div>' +
@@ -832,7 +838,10 @@ function openEditor(item, opts){
   window.addEventListener('resize', layoutPreview);
 
   /* ----- abas ----- */
+  var currentEditorTab = 'ajustes';
   function showTab(name){
+    currentEditorTab = name;
+    if(name === 'cortes' && typeof ensureCutThumbs === 'function') ensureCutThumbs();
     root.querySelectorAll('.v270-tab').forEach(function(t){
       t.classList.toggle('active', t.dataset.tab === name);
     });
@@ -865,6 +874,8 @@ function openEditor(item, opts){
   wireChips('cutMode', 'cutMode', function(){
     root.querySelector('[data-cut-remove]').hidden = state.cutMode !== 'remove';
     root.querySelector('[data-cut-split]').hidden = state.cutMode !== 'split';
+    if(state.cutMode !== 'none' && typeof ensureCutThumbs === 'function') ensureCutThumbs();
+    if(typeof syncCutTimelines === 'function') syncCutTimelines();
   });
 
   /* ----- sliders ----- */
@@ -875,10 +886,7 @@ function openEditor(item, opts){
     temperature:    {get:function(){ return state.temperature * 100; }, set:function(v){ state.temperature = v / 100; }, fmt:function(v){ return (v > 0 ? '+' : '') + Math.round(v); }},
     volume:         {get:function(){ return state.volume * 100; }, set:function(v){ state.volume = v / 100; }, fmt:function(v){ return Math.round(v) + '%'; }},
     textStartSec:   {get:function(){ return state.textStartSec; }, set:function(v){ state.textStartSec = v; }, fmt:fmtT, time:true},
-    textEndSec:     {get:function(){ return state.textEndSec; }, set:function(v){ state.textEndSec = v; }, fmt:fmtT, time:true},
-    removeStartSec: {get:function(){ return state.removeStartSec; }, set:function(v){ state.removeStartSec = v; }, fmt:fmtT, time:true},
-    removeEndSec:   {get:function(){ return state.removeEndSec; }, set:function(v){ state.removeEndSec = v; }, fmt:fmtT, time:true},
-    splitAtSec:     {get:function(){ return state.splitAtSec; }, set:function(v){ state.splitAtSec = v; }, fmt:fmtT, time:true}
+    textEndSec:     {get:function(){ return state.textEndSec; }, set:function(v){ state.textEndSec = v; }, fmt:fmtT, time:true}
   };
   function syncSlider(id){
     var input = root.querySelector('[data-slider="' + id + '"]');
@@ -895,8 +903,6 @@ function openEditor(item, opts){
       // Pares de tempo não se cruzam.
       if(id === 'textStartSec' && state.textStartSec > state.textEndSec){ state.textEndSec = state.textStartSec; syncSlider('textEndSec'); }
       if(id === 'textEndSec' && state.textEndSec < state.textStartSec){ state.textStartSec = state.textEndSec; syncSlider('textStartSec'); }
-      if(id === 'removeStartSec' && state.removeStartSec > state.removeEndSec){ state.removeEndSec = state.removeStartSec; syncSlider('removeEndSec'); }
-      if(id === 'removeEndSec' && state.removeEndSec < state.removeStartSec){ state.removeStartSec = state.removeEndSec; syncSlider('removeStartSec'); }
       syncSlider(id);
       if(sliderDefs[id].time && video.readyState >= 1){
         try{ video.currentTime = Number(input.value); }catch(e){}
@@ -905,6 +911,96 @@ function openEditor(item, opts){
       syncQuality();
     });
     syncSlider(id);
+  });
+
+  /* ----- aba Cortes: linha do tempo estilo Google Fotos (2.7.3) -----
+     Mesmo componente do "Cortar vídeo" (window.LuminaTimeline, em
+     app.js): remover trecho = duas alças vermelhas marcando o que
+     sai; dividir = uma alça de ponto. Alimentam o mesmo estado
+     (removeStartSec/removeEndSec/splitAtSec) — validação e export
+     não mudam. Arrastar pausa a prévia e mostra o quadro daquele
+     instante (scrubbing). Miniaturas são geradas uma vez só (na
+     linha de remover) e reaproveitadas na de dividir, e só quando a
+     aba Cortes é aberta — não pesam quem só ajusta filtro/texto. */
+  var removeTl = null, splitTl = null, cutSrc = '', cutThumbsStarted = false;
+  function fmtCut(sec, tenths){
+    if(window.LuminaTimeline && LuminaTimeline.fmtTime)
+      return LuminaTimeline.fmtTime(sec, tenths);
+    return fmtT(sec);
+  }
+  function syncCutLabels(){
+    var rl = root.querySelector('[data-remove-label]');
+    if(rl){
+      var trecho = Math.max(0, state.removeEndSec - state.removeStartSec);
+      var tenths = trecho < 15;
+      rl.textContent = 'Remover ' + fmtCut(state.removeStartSec, tenths) + ' – ' +
+        fmtCut(state.removeEndSec, tenths) + ' · ' +
+        (trecho < 60
+          ? (tenths ? trecho.toFixed(1).replace('.', ',') : String(Math.round(trecho))) + 's fora'
+          : fmtCut(trecho) + ' fora');
+    }
+    var sl = root.querySelector('[data-split-label]');
+    if(sl){
+      var dur = state.durationSec || 0;
+      var at = clamp(state.splitAtSec, 0, dur || 0);
+      sl.textContent = 'Dividir em ' + fmtCut(at, dur < 30) +
+        ' · parte 1: ' + fmtCut(at) + ' · parte 2: ' + fmtCut(Math.max(0, dur - at));
+    }
+  }
+  function syncCutTimelines(){
+    if(removeTl){
+      removeTl.setDuration(state.durationSec);
+      removeTl.setRange(state.removeStartSec, state.removeEndSec);
+    }
+    if(splitTl){
+      splitTl.setDuration(state.durationSec);
+      splitTl.setPoint(state.splitAtSec);
+    }
+    syncCutLabels();
+  }
+  function scrubPreview(t){
+    if(video.readyState < 1) return;
+    try{ if(!video.paused) video.pause(); }catch(e){}
+    try{ video.currentTime = Math.max(0, t); }catch(e){}
+  }
+  function ensureCutThumbs(){
+    if(cutThumbsStarted || !cutSrc || !removeTl) return;
+    cutThumbsStarted = true;
+    removeTl.loadThumbs(cutSrc).then(function(list){
+      if(splitTl && editorRoot === root) splitTl.setThumbs(list);
+    }).catch(function(){});
+  }
+  if(window.LuminaTimeline && typeof LuminaTimeline.create === 'function'){
+    removeTl = LuminaTimeline.create(root.querySelector('[data-remove-timeline]'), {
+      mode:'range', variant:'remove', minDuration:0.2, allowMove:true, thumbCount:10,
+      duration:state.durationSec, start:state.removeStartSec, end:state.removeEndSec,
+      onChange:function(st){
+        state.removeStartSec = st.start;
+        state.removeEndSec = st.end;
+        syncCutLabels();
+        if(st.phase === 'drag')
+          scrubPreview(st.handle === 'end' ? Math.max(st.start, st.end - 0.05) : st.start);
+        else if(st.phase === 'end'){ applyPreview(); syncQuality(); }
+      }
+    });
+    splitTl = LuminaTimeline.create(root.querySelector('[data-split-timeline]'), {
+      mode:'point', variant:'keep', thumbCount:10,
+      duration:state.durationSec, point:state.splitAtSec,
+      onChange:function(st){
+        state.splitAtSec = st.point;
+        syncCutLabels();
+        if(st.phase === 'drag') scrubPreview(st.point);
+        else if(st.phase === 'end') applyPreview();
+      }
+    });
+    root._cutTimelines = [removeTl, splitTl];
+  }
+  syncCutLabels();
+  /* Playhead nas duas linhas enquanto a prévia toca. */
+  video.addEventListener('timeupdate', function(){
+    if(editorRoot !== root) return;
+    if(removeTl) removeTl.setPlayhead(video.currentTime);
+    if(splitTl) splitTl.setPlayhead(video.currentTime);
   });
 
   /* ----- texto ----- */
@@ -1038,7 +1134,7 @@ function openEditor(item, opts){
   /* ----- duração/metadados: app → <video> → getVideoInfo ----- */
   function syncDurationUI(){
     var dur = state.durationSec || 0;
-    ['textStartSec','textEndSec','removeStartSec','removeEndSec','splitAtSec'].forEach(function(id){
+    ['textStartSec','textEndSec'].forEach(function(id){
       var input = root.querySelector('[data-slider="' + id + '"]');
       if(input) input.max = dur || 0;
     });
@@ -1047,8 +1143,9 @@ function openEditor(item, opts){
       if(!state.removeEndSec) state.removeEndSec = Math.min(dur, dur / 2 + 1);
       if(!state.removeStartSec) state.removeStartSec = Math.max(0, dur / 2 - 1);
       if(!state.splitAtSec) state.splitAtSec = dur / 2;
-      ['textStartSec','textEndSec','removeStartSec','removeEndSec','splitAtSec'].forEach(syncSlider);
+      ['textStartSec','textEndSec'].forEach(syncSlider);
     }
+    if(typeof syncCutTimelines === 'function') syncCutTimelines();
     var audioInfo = root.querySelector('[data-audio-info]');
     if(audioInfo){
       audioInfo.textContent = state.hasAudio === false
@@ -1065,7 +1162,11 @@ function openEditor(item, opts){
     syncDurationUI();
   });
   getSrc(item).then(function(src){
-    if(src && editorRoot === root) video.src = src;
+    if(src && editorRoot === root){
+      video.src = src;
+      cutSrc = src;
+      if(currentEditorTab === 'cortes') ensureCutThumbs();
+    }
   }).catch(function(){});
   var p = plugin();
   if(p && typeof p.getVideoInfo === 'function' && item.uri){

@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.7.2';
+const APP_VERSION = '2.7.3';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -1479,54 +1479,593 @@ function toggleFavCurrent(animate){
   if(animate && nowFav) popHeart();
   if(filter === 'fav') render(); else updateTileState(it.id);
 }
-/* ---------- Cortar vídeo (2.5.0) ----------
-   Prévia + início/fim; salva CÓPIA via plugin nativo trimVideo
-   (remux MediaExtractor/MediaMuxer, sem recodificar) em Movies/Lumina.
-   Vídeo importado: sem caminho nativo seguro nesta versão — aviso claro.
-   "Salvar quadro" grava o quadro atual da prévia como foto (cópia). */
+/* ---------- Linha do tempo de vídeo (2.7.3) ----------
+   Componente reutilizável estilo Google Fotos: faixa com miniaturas
+   do próprio vídeo, duas alças grandes (início/fim) ou uma alça de
+   ponto (dividir), área fora do trecho escurecida, playhead e arrasto
+   do meio movendo a janela inteira. Usado pelo "Cortar vídeo" (aqui
+   embaixo) e pela aba Cortes do editor de vídeo (features/v270.js,
+   que carrega depois deste arquivo).
+   window.LuminaTimeline.create(container, opts) -> api
+   opts: { duration, start, end, point, mode:'range'|'point',
+           variant:'keep'|'remove', minDuration, allowMove,
+           thumbCount, onChange(state) }
+   state: { start, end, point, duration, handle, phase }
+     handle: 'start'|'end'|'move'|'point'|'set'
+     phase:  'drag' (arrastando) | 'end' (soltou) | 'set' (programático)
+   api: { el, setDuration, setRange, getRange, setPoint, getPoint,
+          setPlayhead, loadThumbs, setThumbs, clearThumbs, destroy }
+   Tempos são contínuos (sem step grosso); arredonda só na exibição
+   e no salvamento. O mapeamento px->tempo usa a largura útil da
+   faixa (as alças têm alvo de 44px e a faixa é recuada 24px de cada
+   lado no CSS para a alça nunca sair da tela nas pontas). */
+window.LuminaTimeline = (function(){
+  function clamp(v, lo, hi){
+    v = Number(v);
+    if(!isFinite(v)) v = lo;
+    return Math.min(hi, Math.max(lo, v));
+  }
+  /* 0:03 · com décimos: 0:03,4 (vírgula, como se escreve no Brasil). */
+  function fmtTime(sec, tenths){
+    sec = Math.max(0, Number(sec) || 0);
+    if(tenths){
+      const t = Math.round(sec * 10);
+      const m = Math.floor(t / 600), s = Math.floor(t / 10) % 60;
+      return m + ':' + String(s).padStart(2, '0') + ',' + (t % 10);
+    }
+    const r = Math.round(sec);
+    return Math.floor(r / 60) + ':' + String(r % 60).padStart(2, '0');
+  }
+  function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
+  /* Miniaturas: um <video> oculto busca (seek) 8–12 instantes
+     amostrados e desenha cada quadro num <canvas> pequeno. Tudo
+     local, sem rede, um seek por vez com pausa entre eles para não
+     travar a tela. Qualquer falha (sem canvas 2d, codec, seek que
+     nunca termina) devolve o que já conseguiu — quem chama mantém
+     o placeholder elegante e a linha do tempo continua funcional.
+     isCancelled() permite abortar ao fechar/trocar de vídeo. */
+  function generateThumbs(src, duration, count, onThumb, isCancelled){
+    return new Promise(resolve => {
+      const list = [];
+      let finished = false;
+      const finish = () => { if(!finished){ finished = true; resolve(list); } };
+      if(!src || !count){ finish(); return; }
+      try{
+        const probe = document.createElement('canvas');
+        if(!probe.getContext || !probe.getContext('2d')){ finish(); return; }
+      }catch(e){ finish(); return; }
+      const v = document.createElement('video');
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.setAttribute('playsinline', '');
+      v.setAttribute('aria-hidden', 'true');
+      /* Fora da tela mas no DOM: alguns WebViews não decodificam
+         vídeo com display:none. */
+      v.style.cssText = 'position:fixed;left:-9999px;top:0;width:160px;height:90px;opacity:0;pointer-events:none';
+      if(document.body) document.body.appendChild(v);
+      const cleanup = () => {
+        try{ v.pause(); }catch(e){}
+        v.removeAttribute('src');
+        try{ v.load(); }catch(e){}
+        if(v.remove) v.remove();
+      };
+      const cancelled = () => !!(isCancelled && isCancelled());
+      const waitMeta = () => new Promise(res => {
+        if(v.readyState >= 1 && isFinite(v.duration) && v.duration > 0){ res(true); return; }
+        let done = false;
+        const to = setTimeout(() => { if(!done){ done = true; res(false); } }, 8000);
+        v.addEventListener('loadedmetadata', () => {
+          if(!done){ done = true; clearTimeout(to); res(true); }
+        }, {once:true});
+        v.addEventListener('error', () => {
+          if(!done){ done = true; clearTimeout(to); res(false); }
+        }, {once:true});
+      });
+      const seekTo = (t) => new Promise(res => {
+        if(Math.abs((v.currentTime || 0) - t) < 0.02 && v.readyState >= 2){ res(true); return; }
+        let done = false;
+        const to = setTimeout(() => { if(!done){ done = true; res(false); } }, 1800);
+        v.addEventListener('seeked', () => {
+          if(!done){ done = true; clearTimeout(to); res(true); }
+        }, {once:true});
+        try{ v.currentTime = t; }catch(e){
+          if(!done){ done = true; clearTimeout(to); res(false); }
+        }
+      });
+      (async () => {
+        try{
+          v.src = src;
+          const ok = await waitMeta();
+          const dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : (Number(duration) || 0);
+          if(!ok || !(dur > 0) || !v.videoWidth || cancelled()){ cleanup(); finish(); return; }
+          /* Vídeo 4K: seek é mais pesado — amostra menos quadros. */
+          let n = count;
+          if(v.videoWidth >= 3840) n = Math.min(n, 8);
+          let misses = 0;
+          for(let i = 0; i < n; i++){
+            if(cancelled()) break;
+            const t = dur * (i + 0.5) / n;
+            const seeked = await seekTo(t);
+            if(cancelled()) break;
+            if(seeked && v.readyState >= 2 && v.videoWidth){
+              misses = 0;
+              const scale = Math.min(192 / v.videoWidth, 192 / v.videoHeight, 1);
+              const c = document.createElement('canvas');
+              c.width = Math.max(2, Math.round(v.videoWidth * scale));
+              c.height = Math.max(2, Math.round(v.videoHeight * scale));
+              const ctx = c.getContext('2d');
+              if(ctx){
+                ctx.drawImage(v, 0, 0, c.width, c.height);
+                list[i] = c;
+                if(onThumb){ try{ onThumb(i, c); }catch(e){} }
+              }
+            } else {
+              /* Seek lento demais (ex.: 4K pesado): desiste depois de
+                 3 falhas seguidas em vez de ficar buscando à toa. */
+              misses++;
+              if(misses >= 3) break;
+            }
+            await sleep(16); /* respira entre seeks: a UI não trava */
+          }
+        }catch(e){ /* sem miniaturas: placeholder fica, corte funciona */ }
+        cleanup();
+        finish();
+      })();
+    });
+  }
+
+  function create(container, opts){
+    opts = opts || {};
+    const mode = opts.mode === 'point' ? 'point' : 'range';
+    const variant = opts.variant === 'remove' ? 'remove' : 'keep';
+    const minWanted = opts.minDuration != null ? Number(opts.minDuration) : 0.5;
+    const allowMove = opts.allowMove !== false;
+    const thumbCount = opts.thumbCount || 10;
+    let duration = Math.max(0, Number(opts.duration) || 0);
+    let start = clamp(opts.start || 0, 0, duration || 0);
+    let end = opts.end != null ? clamp(opts.end, 0, duration || 0) : duration;
+    let point = clamp(opts.point != null ? opts.point : duration / 2, 0, duration || 0);
+    let drag = null;
+    let thumbToken = 0;
+    let destroyed = false;
+
+    container.innerHTML =
+      '<div class="ltl" data-mode="' + mode + '" data-variant="' + variant + '">' +
+        '<div class="ltl-track">' +
+          '<div class="ltl-thumbs" aria-hidden="true"></div>' +
+          '<div class="ltl-dim ltl-dim-l"></div>' +
+          '<div class="ltl-dim ltl-dim-r"></div>' +
+          '<div class="ltl-sel"></div>' +
+          '<div class="ltl-playhead"></div>' +
+          (mode === 'point'
+            ? '<div class="ltl-handle ltl-handle-point" role="slider" tabindex="0" aria-label="Ponto de divisão"></div>'
+            : '<div class="ltl-handle ltl-handle-l" role="slider" tabindex="0" aria-label="' +
+                (variant === 'remove' ? 'Início do trecho a remover' : 'Início do trecho') + '"></div>' +
+              '<div class="ltl-handle ltl-handle-r" role="slider" tabindex="0" aria-label="' +
+                (variant === 'remove' ? 'Fim do trecho a remover' : 'Fim do trecho') + '"></div>') +
+        '</div>' +
+      '</div>';
+    const root = container.querySelector('.ltl');
+    const track = container.querySelector('.ltl-track');
+    const thumbsEl = container.querySelector('.ltl-thumbs');
+    const dimL = container.querySelector('.ltl-dim-l');
+    const dimR = container.querySelector('.ltl-dim-r');
+    const selEl = container.querySelector('.ltl-sel');
+    const playheadEl = container.querySelector('.ltl-playhead');
+    const handleL = container.querySelector('.ltl-handle-l');
+    const handleR = container.querySelector('.ltl-handle-r');
+    const handleP = container.querySelector('.ltl-handle-point');
+
+    function effMin(){
+      if(!(duration > 0)) return 0;
+      return Math.min(minWanted, duration);
+    }
+    function pct(t){ return duration > 0 ? clamp(t / duration, 0, 1) * 100 : 0; }
+    function normalize(){
+      start = clamp(start, 0, duration || 0);
+      end = clamp(end, 0, duration || 0);
+      if(end - start < effMin()){
+        end = Math.min(duration, start + effMin());
+        start = Math.max(0, end - effMin());
+      }
+      point = clamp(point, 0, duration || 0);
+    }
+    function render(){
+      normalize();
+      const a = mode === 'point' ? 0 : pct(start);
+      const b = mode === 'point' ? 100 : pct(end);
+      dimL.style.width = a + '%';
+      dimR.style.left = b + '%';
+      dimR.style.width = (100 - b) + '%';
+      selEl.style.left = a + '%';
+      selEl.style.width = (b - a) + '%';
+      selEl.style.display = mode === 'point' ? 'none' : '';
+      dimL.style.display = dimR.style.display = mode === 'point' ? 'none' : '';
+      if(handleL){
+        handleL.style.left = a + '%';
+        handleL.setAttribute('aria-valuemin', '0');
+        handleL.setAttribute('aria-valuemax', String(Math.round(duration * 10) / 10));
+        handleL.setAttribute('aria-valuenow', String(Math.round(start * 10) / 10));
+        handleL.setAttribute('aria-valuetext', fmtTime(start, true));
+      }
+      if(handleR){
+        handleR.style.left = b + '%';
+        handleR.setAttribute('aria-valuemin', '0');
+        handleR.setAttribute('aria-valuemax', String(Math.round(duration * 10) / 10));
+        handleR.setAttribute('aria-valuenow', String(Math.round(end * 10) / 10));
+        handleR.setAttribute('aria-valuetext', fmtTime(end, true));
+      }
+      if(handleP){
+        handleP.style.left = pct(point) + '%';
+        handleP.setAttribute('aria-valuemin', '0');
+        handleP.setAttribute('aria-valuemax', String(Math.round(duration * 10) / 10));
+        handleP.setAttribute('aria-valuenow', String(Math.round(point * 10) / 10));
+        handleP.setAttribute('aria-valuetext', fmtTime(point, true));
+      }
+    }
+    function emit(phase, handle){
+      if(opts.onChange){
+        opts.onChange({start:start, end:end, point:point, duration:duration,
+                       handle:handle, phase:phase});
+      }
+    }
+    function timeAt(clientX){
+      const rect = track.getBoundingClientRect();
+      if(!rect.width || !(duration > 0)) return 0;
+      return clamp((clientX - rect.left) / rect.width, 0, 1) * duration;
+    }
+    function applyDrag(t){
+      if(!drag) return;
+      if(drag.kind === 'point'){
+        point = clamp(t, 0, duration);
+      } else if(drag.kind === 'start'){
+        start = clamp(t - drag.off, 0, Math.max(0, end - effMin()));
+      } else if(drag.kind === 'end'){
+        end = clamp(t - drag.off, Math.min(duration, start + effMin()), duration);
+      } else if(drag.kind === 'move'){
+        start = clamp(t - drag.off, 0, Math.max(0, duration - drag.len));
+        end = start + drag.len;
+      }
+      render();
+      emit('drag', drag.kind);
+    }
+    function markActive(){
+      [handleL, handleR, handleP].forEach(h => { if(h) h.classList.remove('active'); });
+      if(!drag) return;
+      const h = drag.kind === 'start' ? handleL
+              : drag.kind === 'end' ? handleR
+              : drag.kind === 'point' ? handleP : null;
+      if(h) h.classList.add('active');
+      root.classList.toggle('ltl-moving', drag.kind === 'move');
+    }
+    track.addEventListener('pointerdown', e => {
+      if(!(duration > 0) || destroyed) return;
+      e.preventDefault();
+      try{ track.setPointerCapture(e.pointerId); }catch(err){}
+      const rect = track.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const t = timeAt(e.clientX);
+      if(mode === 'point'){
+        drag = {kind:'point', id:e.pointerId, off:0};
+        root.classList.add('ltl-dragging');
+        markActive();
+        applyDrag(t);
+        return;
+      }
+      const startPx = duration > 0 ? start / duration * rect.width : 0;
+      const endPx = duration > 0 ? end / duration * rect.width : 0;
+      const near = 30; /* zona generosa em volta da alça (alvo ≥ 44px) */
+      const dL = Math.abs(px - startPx), dR = Math.abs(px - endPx);
+      if(dL <= near && dL <= dR){
+        /* offset: a alça não pula — acompanha o dedo a partir de onde pegou */
+        drag = {kind:'start', id:e.pointerId, off:t - start};
+      } else if(dR <= near){
+        drag = {kind:'end', id:e.pointerId, off:t - end};
+      } else if(allowMove && t > start && t < end){
+        drag = {kind:'move', id:e.pointerId, off:t - start, len:end - start};
+      } else {
+        /* Fora do trecho: a alça mais perto vem até o dedo. */
+        drag = {kind:(t < start ? 'start' : 'end'), id:e.pointerId, off:0};
+        root.classList.add('ltl-dragging');
+        markActive();
+        applyDrag(t);
+        return;
+      }
+      root.classList.add('ltl-dragging');
+      markActive();
+    });
+    track.addEventListener('pointermove', e => {
+      if(!drag || e.pointerId !== drag.id) return;
+      e.preventDefault();
+      applyDrag(timeAt(e.clientX));
+    });
+    function endDrag(e){
+      if(!drag || (e && e.pointerId !== drag.id)) return;
+      const kind = drag.kind;
+      drag = null;
+      root.classList.remove('ltl-dragging');
+      markActive();
+      render();
+      emit('end', kind);
+    }
+    track.addEventListener('pointerup', endDrag);
+    track.addEventListener('pointercancel', endDrag);
+    /* Teclado (acessibilidade/teste): setas movem a alça focada. */
+    [[handleL,'start'],[handleR,'end'],[handleP,'point']].forEach(pair => {
+      const h = pair[0], kind = pair[1];
+      if(!h) return;
+      h.addEventListener('keydown', e => {
+        const step = (e.shiftKey ? 1 : 0.1) *
+          (e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1
+           : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0);
+        if(!step) return;
+        e.preventDefault();
+        drag = {kind:kind, id:-1, off:0, len:end - start};
+        const base = kind === 'start' ? start : kind === 'end' ? end : point;
+        applyDrag(base + step);
+        drag = null;
+        emit('end', kind);
+      });
+    });
+
+    function placeThumb(i, node){
+      if(!node) return;
+      /* Garante as casas na ordem, mesmo chegando fora de sequência. */
+      while(thumbsEl.children.length <= i){
+        const ph = document.createElement('span');
+        ph.className = 'ltl-thumb-ph';
+        thumbsEl.appendChild(ph);
+      }
+      thumbsEl.replaceChild(node, thumbsEl.children[i]);
+      root.classList.add('has-thumbs');
+    }
+    function cloneThumb(node){
+      if(!node) return null;
+      if(node.tagName === 'CANVAS'){
+        const c = document.createElement('canvas');
+        c.width = node.width; c.height = node.height;
+        const ctx = c.getContext && c.getContext('2d');
+        if(ctx){ try{ ctx.drawImage(node, 0, 0); }catch(e){} }
+        return c;
+      }
+      if(typeof node === 'string'){
+        const img = document.createElement('img');
+        img.src = node; img.alt = '';
+        return img;
+      }
+      return null;
+    }
+
+    const api = {
+      el: root,
+      setDuration(d){
+        const old = duration;
+        duration = Math.max(0, Number(d) || 0);
+        /* Trecho que ia até o fim continua até o fim quando a
+           duração real chega (metadados) e difere da estimada. */
+        if(duration > 0 && (old <= 0 || end >= old - 0.001)) end = duration;
+        render();
+      },
+      setRange(s, e, fire){
+        start = Number(s) || 0;
+        end = Number(e) || 0;
+        render();
+        if(fire) emit('set', 'set');
+      },
+      getRange(){ return {start:start, end:end, duration:duration}; },
+      setPoint(p, fire){
+        point = Number(p) || 0;
+        render();
+        if(fire) emit('set', 'set');
+      },
+      getPoint(){ return point; },
+      setPlayhead(t){
+        if(t == null || !(duration > 0)){ playheadEl.style.display = 'none'; return; }
+        playheadEl.style.display = '';
+        playheadEl.style.left = pct(t) + '%';
+      },
+      loadThumbs(src){
+        const token = ++thumbToken;
+        api.clearThumbs(true);
+        root.classList.add('loading');
+        return generateThumbs(src, duration, thumbCount, (i, c) => {
+          if(token === thumbToken && !destroyed) placeThumb(i, cloneThumb(c) || c);
+        }, () => token !== thumbToken || destroyed).then(list => {
+          if(token === thumbToken){
+            root.classList.remove('loading');
+            /* Casas que nunca chegaram saem; as que chegaram esticam. */
+            Array.from(thumbsEl.querySelectorAll('.ltl-thumb-ph')).forEach(ph => ph.remove());
+            if(!thumbsEl.children.length) root.classList.remove('has-thumbs');
+          }
+          return list;
+        });
+      },
+      setThumbs(list){
+        thumbToken++;
+        api.clearThumbs(true);
+        (list || []).forEach((node, i) => {
+          const c = cloneThumb(node);
+          if(c) placeThumb(i, c);
+        });
+        Array.from(thumbsEl.querySelectorAll('.ltl-thumb-ph')).forEach(ph => ph.remove());
+        if(!thumbsEl.children.length) root.classList.remove('has-thumbs');
+      },
+      clearThumbs(keepToken){
+        if(!keepToken) thumbToken++;
+        thumbsEl.innerHTML = '';
+        root.classList.remove('has-thumbs');
+        root.classList.remove('loading');
+      },
+      destroy(){
+        destroyed = true;
+        thumbToken++;
+        drag = null;
+        container.innerHTML = '';
+      }
+    };
+    render();
+    return api;
+  }
+
+  return {create:create, generateThumbs:generateThumbs, fmtTime:fmtTime};
+})();
+
+/* ---------- Cortar vídeo (2.5.0, tela cheia estilo Google Fotos na 2.7.3) ----------
+   Vídeo grande + linha do tempo com miniaturas e alças de início/fim;
+   arrastar mostra o quadro daquele instante (scrubbing) e, ao soltar,
+   toca em loop só o trecho escolhido. Salva CÓPIA via plugin nativo
+   trimVideo (remux MediaExtractor/MediaMuxer, sem recodificar) em
+   Movies/Lumina. Vídeo importado: sem caminho nativo seguro nesta
+   versão — aviso claro. "Salvar quadro" grava o quadro atual da
+   prévia como foto (cópia). O original nunca é alterado. */
 let trimItem = null, trimBusy = false;
+let trimTl = null;                 // componente LuminaTimeline
+let trimDurSec = 0, trimStartSec = 0, trimEndSec = 0;
+let trimWantsPlay = false;         // intenção do usuário (loop do trecho)
+let trimRaf = null, trimLoopSeekAt = 0, trimPendingSeek = null;
 function isTrimOpen(){ const m = $('#trimModal'); return !!(m && m.classList.contains('open')); }
+function trimVideoEl(){ return $('#trimVideo'); }
 function closeTrim(){
   const m = $('#trimModal'); if(m) m.classList.remove('open');
-  const v = $('#trimVideo'); if(v){ try{ v.pause(); }catch(e){} v.removeAttribute('src'); try{ v.load(); }catch(e){} }
+  if(trimRaf){ cancelAnimationFrame(trimRaf); trimRaf = null; }
+  trimWantsPlay = false;
+  trimPendingSeek = null;
+  if(trimTl){ trimTl.clearThumbs(); trimTl.setPlayhead(null); }
+  const v = trimVideoEl();
+  if(v){ try{ v.pause(); }catch(e){} v.removeAttribute('src'); try{ v.load(); }catch(e){} }
   trimItem = null;
+  syncTrimPlayUi();
 }
-function trimFmt(s){ return fmtDur(Math.max(0, s || 0)) || '0:00'; }
+function trimFmt(s, tenths){ return window.LuminaTimeline.fmtTime(s, tenths); }
 function syncTrimLabels(){
-  const s = $('#trimStart'), e = $('#trimEnd');
-  if(!s || !e) return;
-  $('#trimStartLabel').textContent = trimFmt(Number(s.value));
-  $('#trimEndLabel').textContent = trimFmt(Number(e.value));
-  $('#trimDurLabel').textContent = 'trecho de ' + trimFmt(Math.max(0, Number(e.value) - Number(s.value)));
+  const trecho = Math.max(0, trimEndSec - trimStartSec);
+  const tenths = trecho < 15; /* trecho curto: décimos ajudam a precisão */
+  const a = $('#trimStartLabel'), b = $('#trimEndLabel'), d = $('#trimDurLabel');
+  if(a) a.textContent = trimFmt(trimStartSec, tenths);
+  if(b) b.textContent = trimFmt(trimEndSec, tenths);
+  if(d){
+    d.textContent = 'trecho de ' + (trecho < 60
+      ? (tenths ? trecho.toFixed(1).replace('.', ',') : String(Math.round(trecho))) + 's'
+      : trimFmt(trecho));
+  }
+}
+function syncTrimPlayUi(){
+  const v = trimVideoEl();
+  const playing = !!(v && !v.paused && !v.ended);
+  const overlay = $('#trimPlayOverlay');
+  if(overlay) overlay.classList.toggle('show', !playing && isTrimOpen());
+  const btn = $('#btnTrimPlay');
+  if(btn){
+    btn.textContent = playing ? '⏸' : '▶';
+    btn.setAttribute('aria-label', playing ? 'Pausar prévia' : 'Tocar trecho');
+  }
+}
+/* Seek com fila: arrastar rápido não empilha seeks no WebView —
+   guarda só o último destino e aplica quando o anterior termina. */
+function trimSeek(t){
+  const v = trimVideoEl();
+  if(!v || v.readyState < 1) return;
+  t = Math.max(0, Math.min(t, trimDurSec || t));
+  if(v.seeking){ trimPendingSeek = t; return; }
+  if(Math.abs((v.currentTime || 0) - t) < 0.01) return;
+  try{ v.currentTime = t; }catch(e){}
+}
+function trimPlayLoopTick(){
+  trimRaf = null;
+  if(!isTrimOpen()) return;
+  const v = trimVideoEl();
+  if(v && !v.paused && !v.ended){
+    const now = Date.now();
+    if(v.currentTime >= trimEndSec - 0.02 && now - trimLoopSeekAt > 300){
+      trimLoopSeekAt = now;
+      trimSeek(trimStartSec); /* loop: volta ao início do trecho */
+    }
+    if(trimTl) trimTl.setPlayhead(v.currentTime);
+    trimRaf = requestAnimationFrame(trimPlayLoopTick);
+  }
+}
+function trimStartLoopWatch(){
+  if(trimRaf) cancelAnimationFrame(trimRaf);
+  trimRaf = requestAnimationFrame(trimPlayLoopTick);
+}
+function trimPlay(){
+  const v = trimVideoEl();
+  if(!v) return;
+  trimWantsPlay = true;
+  if(v.currentTime < trimStartSec - 0.05 || v.currentTime >= trimEndSec - 0.02)
+    trimSeek(trimStartSec);
+  const p = v.play();
+  if(p && p.catch) p.catch(() => { trimWantsPlay = false; syncTrimPlayUi(); });
+  syncTrimPlayUi();
+}
+function trimPause(){
+  const v = trimVideoEl();
+  trimWantsPlay = false;
+  if(v){ try{ v.pause(); }catch(e){} }
+  syncTrimPlayUi();
+}
+function toggleTrimPlay(){
+  const v = trimVideoEl();
+  if(!v) return;
+  if(v.paused || v.ended) trimPlay(); else trimPause();
 }
 async function openTrim(it){
   if(!it || it.type !== 'video'){ toast('O corte é só para vídeos.'); return; }
   trimItem = it;
   const m = $('#trimModal'); if(!m) return;
+  /* Se veio do visualizador, o vídeo de lá para (não toca atrás). */
+  const stageVideo = document.querySelector('#stage video');
+  if(stageVideo){ try{ stageVideo.pause(); }catch(e){} }
   $('#trimName').textContent = it.name;
-  const v = $('#trimVideo');
-  const s = $('#trimStart'), e = $('#trimEnd');
-  const dur = Number(it.duration) || 0;
-  s.min = 0; e.min = 0; s.step = 0.1; e.step = 0.1;
-  s.max = dur || 0; e.max = dur || 0; s.value = 0; e.value = dur || 0;
+  trimDurSec = Number(it.duration) || 0;
+  trimStartSec = 0;
+  trimEndSec = trimDurSec;
+  trimWantsPlay = false;
+  trimPendingSeek = null;
+  if(trimTl){
+    trimTl.clearThumbs();
+    trimTl.setDuration(trimDurSec);
+    trimTl.setRange(0, trimDurSec);
+    trimTl.setPlayhead(0);
+  }
   syncTrimLabels();
   m.classList.add('open');
+  syncTrimPlayUi();
+  const v = trimVideoEl();
   try{
     const src = await fullSrc(it);
-    if(trimItem !== it) return;
-    if(src && v){ v.src = src; }
+    if(trimItem !== it || !isTrimOpen()) return;
+    if(src && v){
+      v.src = src;
+      /* Miniaturas em segundo plano: a tela já está usável. */
+      if(trimTl) trimTl.loadThumbs(src);
+    }
     if(v){
-      v.onloadedmetadata = ()=>{
-        const d = isFinite(v.duration) ? v.duration : dur;
-        if(d > 0){ s.max = d; e.max = d; if(Number(e.value) <= 0) e.value = d; syncTrimLabels(); }
+      v.onloadedmetadata = () => {
+        if(trimItem !== it) return;
+        const d = isFinite(v.duration) && v.duration > 0 ? v.duration : trimDurSec;
+        if(d > 0){
+          trimDurSec = d;
+          if(trimTl){
+            trimTl.setDuration(d); /* fim no máximo acompanha a duração real */
+            const r = trimTl.getRange();
+            trimStartSec = r.start; trimEndSec = r.end;
+          } else if(trimEndSec <= 0){
+            trimEndSec = d;
+          }
+          syncTrimLabels();
+        }
+        trimSeek(trimStartSec);
+        trimPlay(); /* abre tocando o trecho em loop, como no Google Fotos */
       };
     }
   }catch(err){ toast('Não foi possível abrir este vídeo para cortar.'); }
 }
 async function saveTrim(){
   const it = trimItem; if(!it || trimBusy) return;
-  const start = Number($('#trimStart').value) || 0;
-  const end = Number($('#trimEnd').value) || 0;
+  const start = trimStartSec, end = trimEndSec;
   if(end - start < 0.3){ toast('Escolha um trecho de pelo menos 0,3 segundo.'); return; }
   if(it.source !== 'mediastore' || !it.uri){
     toast('O corte funciona em vídeos da galeria do aparelho. Este é importado — importe de novo pela galeria para cortar.');
@@ -1535,6 +2074,7 @@ async function saveTrim(){
   const plugin = LuminaMedia();
   if(!plugin || !plugin.trimVideo){ toast('Corte de vídeo indisponível neste aparelho.'); return; }
   trimBusy = true;
+  trimPause();
   const btn = $('#btnTrimSave');
   if(btn){ btn.disabled = true; btn.textContent = 'Cortando…'; }
   try{
@@ -1558,7 +2098,7 @@ async function saveTrim(){
   }
 }
 async function saveTrimFrame(){
-  const it = trimItem, v = $('#trimVideo');
+  const it = trimItem, v = trimVideoEl();
   if(!it || !v || !v.videoWidth){ toast('Espere o vídeo carregar para salvar o quadro.'); return; }
   try{
     const c = document.createElement('canvas');
@@ -1579,18 +2119,70 @@ async function saveTrimFrame(){
   }catch(err){ toast('Não foi possível salvar o quadro: ' + shareErrMsg(err)); }
 }
 function setupTrim(){
-  const s = $('#trimStart'), e = $('#trimEnd'), v = $('#trimVideo');
-  if(s) s.addEventListener('input', ()=>{
-    if(Number(s.value) > Number(e.value) - 0.1) s.value = Math.max(0, Number(e.value) - 0.1);
-    syncTrimLabels();
-    if(v && v.readyState >= 1){ try{ v.currentTime = Number(s.value); }catch(_){} }
-  });
-  if(e) e.addEventListener('input', ()=>{
-    if(Number(e.value) < Number(s.value) + 0.1) e.value = Number(s.value) + 0.1;
-    syncTrimLabels();
-    if(v && v.readyState >= 1){ try{ v.currentTime = Math.max(0, Number(e.value) - 0.05); }catch(_){} }
-  });
-  const cancel = $('#btnTrimCancel'); if(cancel) cancel.onclick = closeTrim;
+  const v = trimVideoEl();
+  const mount = $('#trimTimeline');
+  if(mount && !trimTl){
+    trimTl = window.LuminaTimeline.create(mount, {
+      mode:'range', variant:'keep', minDuration:0.5, allowMove:true, thumbCount:10,
+      onChange: st => {
+        trimStartSec = st.start;
+        trimEndSec = st.end;
+        syncTrimLabels();
+        if(st.phase === 'drag'){
+          /* Arrastando: pausa e mostra o quadro daquele instante. */
+          const vid = trimVideoEl();
+          if(vid && !vid.paused){ try{ vid.pause(); }catch(e){} }
+          const t = st.handle === 'end'
+            ? Math.max(st.start, st.end - 0.05) /* último quadro do trecho */
+            : st.start;
+          trimSeek(t);
+          if(trimTl) trimTl.setPlayhead(t);
+          syncTrimPlayUi();
+        } else if(st.phase === 'end'){
+          /* Soltou: toca em loop só o trecho escolhido. */
+          trimSeek(st.start);
+          if(trimTl) trimTl.setPlayhead(st.start);
+          trimPlay();
+        }
+      }
+    });
+  }
+  if(v){
+    v.addEventListener('play', () => { syncTrimPlayUi(); trimStartLoopWatch(); });
+    v.addEventListener('pause', syncTrimPlayUi);
+    v.addEventListener('ended', () => {
+      /* Trecho até o fim do arquivo: 'ended' dispara antes do loop. */
+      if(isTrimOpen() && trimWantsPlay){
+        trimSeek(trimStartSec);
+        const p = v.play();
+        if(p && p.catch) p.catch(() => {});
+      }
+      syncTrimPlayUi();
+    });
+    v.addEventListener('seeked', () => {
+      if(trimPendingSeek != null){
+        const t = trimPendingSeek;
+        trimPendingSeek = null;
+        trimSeek(t);
+      }
+    });
+    v.addEventListener('timeupdate', () => {
+      if(!isTrimOpen() || v.paused) return;
+      if(trimTl) trimTl.setPlayhead(v.currentTime);
+      const now = Date.now();
+      if(v.currentTime >= trimEndSec - 0.02 && now - trimLoopSeekAt > 300){
+        trimLoopSeekAt = now;
+        trimSeek(trimStartSec);
+      }
+    });
+    v.addEventListener('click', toggleTrimPlay);
+  }
+  const overlay = $('#trimPlayOverlay');
+  if(overlay) overlay.onclick = toggleTrimPlay;
+  const playBtn = $('#btnTrimPlay');
+  if(playBtn) playBtn.onclick = toggleTrimPlay;
+  const cancel = $('#btnTrimCancel'); if(cancel) cancel.onclick = () => { if(!trimBusy) closeTrim(); };
+  const close = $('#btnTrimClose'); if(close) close.onclick = () => { if(!trimBusy) closeTrim(); };
   const save = $('#btnTrimSave'); if(save) save.onclick = saveTrim;
   const frame = $('#btnTrimFrame'); if(frame) frame.onclick = saveTrimFrame;
   const m = $('#trimModal'); if(m) m.onclick = (ev)=>{ if(ev.target.id === 'trimModal' && !trimBusy) closeTrim(); };

@@ -215,21 +215,35 @@
 <!-- Coração animado do toque duplo para favoritar. -->
 <div id="heartPop" hidden aria-hidden="true">❤️</div>
 
-<!-- Cortar vídeo: prévia + início/fim + salvar cópia (original intacto). -->
+<!-- Cortar vídeo (2.7.3): tela cheia estilo Google Fotos — vídeo
+     grande, linha do tempo com miniaturas e alças de início/fim
+     (componente LuminaTimeline, em app.js). Sem controles nativos:
+     tocar no vídeo alterna play/pause e o trecho toca em loop. -->
 <div class="modal" id="trimModal" role="dialog" aria-modal="true" aria-label="Cortar vídeo">
-  <div class="card trim-card">
-    <h3>✂️ Cortar vídeo</h3>
-    <p id="trimName"></p>
-    <video id="trimVideo" controls playsinline preload="metadata"></video>
-    <div class="trim-times"><span id="trimStartLabel">0:00</span><span id="trimDurLabel"></span><span id="trimEndLabel">0:00</span></div>
-    <label class="trim-slider">Início <input type="range" id="trimStart" min="0" max="0" step="0.1" value="0"></label>
-    <label class="trim-slider">Fim <input type="range" id="trimEnd" min="0" max="0" step="0.1" value="0"></label>
-    <label class="trim-audio"><input type="checkbox" id="trimKeepAudio" checked> Manter o áudio</label>
-    <p class="trim-note">Salva uma cópia cortada em Movies/Lumina. O vídeo original não é alterado. O corte começa no quadro-chave mais próximo do início escolhido.</p>
-    <div class="row trim-row">
-      <button class="btn" id="btnTrimFrame">📸 Salvar quadro</button>
-      <button class="btn ghost" id="btnTrimCancel">Cancelar</button>
-      <button class="btn primary" id="btnTrimSave">Salvar cópia</button>
+  <div class="trim-screen">
+    <div class="trim-head">
+      <button class="trim-x" id="btnTrimClose" type="button" aria-label="Fechar sem salvar">✕</button>
+      <h3>✂️ Cortar vídeo</h3>
+      <p id="trimName"></p>
+    </div>
+    <div class="trim-stage">
+      <video id="trimVideo" playsinline preload="metadata"></video>
+      <button class="trim-play-overlay" id="trimPlayOverlay" type="button" aria-label="Tocar trecho">▶</button>
+    </div>
+    <div class="trim-controls">
+      <div class="trim-times"><span id="trimStartLabel">0:00</span><span id="trimDurLabel"></span><span id="trimEndLabel">0:00</span></div>
+      <div id="trimTimeline"></div>
+      <p class="trim-hint">Arraste as alças para escolher o começo e o fim. Arrastar o meio move o trecho inteiro. Toque no vídeo para pausar.</p>
+      <div class="trim-options">
+        <button class="trim-play-btn" id="btnTrimPlay" type="button" aria-label="Tocar trecho">▶</button>
+        <label class="trim-audio"><input type="checkbox" id="trimKeepAudio" checked> Manter o áudio</label>
+        <button class="btn" id="btnTrimFrame" type="button">📸 Salvar quadro</button>
+      </div>
+      <p class="trim-note">Salva uma cópia cortada em Movies/Lumina. O vídeo original não é alterado. O corte começa no quadro-chave mais próximo do início escolhido.</p>
+      <div class="row trim-row">
+        <button class="btn ghost" id="btnTrimCancel" type="button">Cancelar</button>
+        <button class="btn primary" id="btnTrimSave" type="button">Salvar cópia</button>
+      </div>
     </div>
   </div>
 </div>

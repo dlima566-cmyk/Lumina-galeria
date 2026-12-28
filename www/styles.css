@@ -269,16 +269,65 @@ header{background:rgba(19,19,20,.88);border-bottom:0}
 #editGrid .tile img{opacity:0;transition:opacity .3s ease}
 #editGrid .tile img.loaded{opacity:1}
 .edit-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:40px 20px;font-size:14px;line-height:1.6}
-/* Cortar vídeo */
-.trim-card{max-width:560px}
-.trim-card video{width:100%;max-height:44vh;background:#000;border-radius:12px;display:block}
-.trim-times{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;font-weight:700;margin:10px 2px 2px}
-.trim-slider{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;margin-top:10px}
-.trim-slider input{flex:1;accent-color:var(--accent)}
-.trim-audio{display:flex;align-items:center;gap:8px;font-size:14px;margin-top:14px}
-.trim-audio input{width:18px;height:18px;accent-color:var(--accent)}
-.trim-note{margin-top:12px}
-.trim-row{flex-wrap:wrap}
+/* ===== 2.7.3 — linha do tempo de vídeo (LuminaTimeline) =====
+   Faixa com miniaturas + alças grandes estilo Google Fotos. Usada no
+   "Cortar vídeo" e na aba Cortes do editor de vídeo (v270). O recuo
+   lateral de 24px garante que a alça (alvo de 44px) caiba inteira
+   nas pontas sem sair da tela; o mapeamento px->tempo usa só a
+   largura da faixa (.ltl-track). */
+.ltl{padding:12px 24px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.ltl-track{position:relative;height:56px;border-radius:10px;background:linear-gradient(135deg,#2D2E30,#1F1F1F 55%,#2D2E30)}
+.ltl-thumbs{position:absolute;inset:0;display:flex;border-radius:10px;overflow:hidden}
+.ltl-thumbs::after{content:'🎬';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:22px;opacity:.35}
+.ltl.has-thumbs .ltl-thumbs::after{display:none}
+.ltl.loading .ltl-thumbs{animation:ltl-pulse 1.1s ease-in-out infinite alternate}
+@keyframes ltl-pulse{from{filter:brightness(.75)}to{filter:brightness(1.15)}}
+.ltl-thumbs canvas,.ltl-thumbs img{flex:1 1 0;min-width:0;height:100%;object-fit:cover;display:block}
+.ltl-thumb-ph{flex:1 1 0;min-width:0;height:100%;background:linear-gradient(135deg,#333,#222)}
+.ltl-dim{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.64);z-index:2;pointer-events:none}
+.ltl-dim-l{left:0;border-radius:10px 0 0 10px}
+.ltl-dim-r{border-radius:0 10px 10px 0}
+.ltl-sel{position:absolute;top:0;bottom:0;border:3px solid var(--accent);border-left:0;border-right:0;z-index:3;pointer-events:none;box-sizing:border-box;cursor:grab}
+.ltl[data-variant="remove"] .ltl-dim{display:none}
+.ltl[data-variant="remove"] .ltl-sel{border-color:var(--danger);background:repeating-linear-gradient(45deg,rgba(242,139,130,.30) 0 8px,rgba(242,139,130,.10) 8px 16px)}
+.ltl-playhead{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1.5px;background:#fff;border-radius:2px;z-index:4;pointer-events:none;box-shadow:0 0 6px rgba(0,0,0,.85)}
+.ltl-playhead::before{content:'';position:absolute;top:-6px;left:50%;transform:translateX(-50%);width:11px;height:11px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+.ltl-handle{position:absolute;top:-7px;bottom:-7px;width:44px;margin-left:-22px;z-index:5;cursor:ew-resize;outline:none}
+.ltl-handle::before{content:'';position:absolute;top:0;bottom:0;left:50%;width:20px;transform:translateX(-50%);background:var(--accent);border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.55);transition:filter .15s ease}
+.ltl-handle::after{content:'';position:absolute;left:50%;top:50%;width:8px;height:22px;transform:translate(-50%,-50%);background:repeating-linear-gradient(90deg,rgba(19,19,20,.8) 0 2px,transparent 2px 5px)}
+.ltl[data-variant="remove"] .ltl-handle::before{background:var(--danger)}
+.ltl[data-mode="point"] .ltl-handle::before{width:7px;border-radius:4px;background:#fff;border:2px solid var(--accent);box-sizing:border-box}
+.ltl[data-mode="point"] .ltl-handle::after{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-sizing:border-box;top:0;transform:translate(-50%,-45%)}
+.ltl-handle.active::before{filter:brightness(1.18)}
+.ltl-handle:focus-visible::before{outline:2px solid #fff;outline-offset:2px}
+.ltl-dragging .ltl-sel{cursor:grabbing}
+
+/* Cortar vídeo em tela cheia (2.7.3): acima do visualizador (z 80),
+   abaixo dos toasts (z 90) para o aviso de erro continuar visível. */
+#trimModal{padding:0;background:#000;z-index:88;backdrop-filter:none}
+.trim-screen{width:100%;height:100dvh;display:flex;flex-direction:column;background:#000;color:var(--text)}
+.trim-head{display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;flex:none}
+.trim-head h3{margin:0;font-size:17px;flex:none}
+#trimName{margin:0;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.trim-x{background:transparent;border:0;color:#fff;font-size:19px;width:48px;height:48px;border-radius:50%;cursor:pointer;flex:none}
+.trim-x:active{background:rgba(255,255,255,.14)}
+.trim-stage{flex:1;min-height:0;position:relative;background:#000}
+#trimVideo{width:100%;height:100%;object-fit:contain;background:#000;display:block;touch-action:manipulation}
+.trim-play-overlay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:78px;height:78px;border-radius:50%;border:2px solid rgba(255,255,255,.85);background:rgba(0,0,0,.55);color:#fff;font-size:32px;display:none;align-items:center;justify-content:center;cursor:pointer;padding-left:6px}
+.trim-play-overlay.show{display:flex}
+.trim-controls{flex:none;background:#131314;border-top:1px solid var(--border);padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));max-height:58dvh;overflow:auto}
+.trim-times{display:flex;justify-content:space-between;align-items:baseline;color:var(--muted);font-size:14px;font-weight:700;margin:2px 2px 0;font-variant-numeric:tabular-nums}
+#trimDurLabel{color:var(--accent);font-size:15px}
+.trim-hint{color:var(--muted);font-size:12px;line-height:1.45;text-align:center;margin:0 4px 8px}
+.trim-options{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.trim-play-btn{width:48px;height:48px;border-radius:50%;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:19px;cursor:pointer;flex:none}
+.trim-audio{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;flex:1;min-width:140px;cursor:pointer}
+.trim-audio input{width:20px;height:20px;accent-color:var(--accent);flex:none}
+.trim-note{color:var(--muted);font-size:11.5px;line-height:1.45;margin:8px 0 0}
+.trim-row{display:flex;gap:10px;margin-top:12px}
+.trim-row .btn{flex:1;padding:14px;font-size:15px;border-radius:14px}
+.trim-row .btn.primary{flex:2}
+@media(max-height:520px){.trim-hint,.trim-note{display:none}.ltl{padding:8px 24px}.ltl-track{height:46px}}
 
 /* ===== 2.5.1 — animações suaves =====
    Só transform/opacity (GPU), 180–320ms, ease-out. NENHUMA transição no

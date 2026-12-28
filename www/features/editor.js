@@ -274,6 +274,131 @@ function cropDisplayRect(rect, rot, flip){
     w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y)
   };
 }
+/* Inverso de cropDisplayRect: retângulo na tela -> retângulo na origem. */
+function cropRectFromDisplay(rectD, rot, flip){
+  var a = cropPointFromDisplay({x: rectD.x, y: rectD.y}, rot, flip);
+  var b = cropPointFromDisplay({x: rectD.x + rectD.w, y: rectD.y + rectD.h}, rot, flip);
+  return {
+    x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y)
+  };
+}
+/* Tamanho (px) da foto como aparece na tela, já girada 90°/270°. */
+function cropDisplaySize(srcW, srcH, rot){
+  var r = ((Number(rot) || 0) % 360 + 360) % 360;
+  return (r === 90 || r === 270) ? {w: srcH, h: srcW} : {w: srcW, h: srcH};
+}
+/* Abaixo, as funções de gesto trabalham no espaço da TELA (retângulo
+   normalizado sobre a foto girada/espelhada, como o usuário vê).
+   dispW/dispH = tamanho da foto na tela em px; ratio = proporção do
+   resultado final (0 = Livre). Todas devolvem retângulo sempre dentro
+   da foto (0..1), sem buraco vazio, e sem distorcer a proporção. */
+function clampCropPos(rect){
+  var w = clamp(rect.w, 0.001, 1), h = clamp(rect.h, 0.001, 1);
+  return {x: clamp(rect.x, 0, 1 - w), y: clamp(rect.y, 0, 1 - h), w: w, h: h};
+}
+/* Arrastar a FOTO por baixo da moldura (Google Fotos): o dedo puxa a
+   foto, então o retângulo anda ao contrário do dedo. Arrastar para a
+   direita revela o lado esquerdo da foto. fingerDx/Dy = deslocamento
+   do dedo normalizado (fração da foto na tela). */
+function panCropDisplay(rect, fingerDx, fingerDy){
+  return clampCropPos({
+    x: rect.x - (Number(fingerDx) || 0),
+    y: rect.y - (Number(fingerDy) || 0),
+    w: rect.w, h: rect.h
+  });
+}
+/* Arrastar uma BORDA (n/s/e/w, meio de cada lado) até `point`
+   (normalizado na tela). Livre: só aquele lado anda. Proporção
+   travada: a borda oposta fica fixa e o outro eixo cresce/encolhe
+   simetricamente em torno do centro (deslizando só se bater na
+   beirada da foto) — é o comportamento do Google Fotos e o mais
+   previsível: o lado que o dedo segura acompanha o dedo. */
+function resizeCropEdgeDisplay(rect, edge, point, dispW, dispH, ratio){
+  dispW = Math.max(1, Number(dispW) || 1);
+  dispH = Math.max(1, Number(dispH) || 1);
+  var x0 = rect.x, y0 = rect.y, x1 = rect.x + rect.w, y1 = rect.y + rect.h;
+  var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  var MIN = 0.04;
+  if(!ratio){
+    if(edge === 'e') x1 = clamp(point.x, x0 + Math.min(MIN, 1 - x0), 1);
+    else if(edge === 'w') x0 = clamp(point.x, 0, x1 - Math.min(MIN, x1));
+    else if(edge === 's') y1 = clamp(point.y, y0 + Math.min(MIN, 1 - y0), 1);
+    else if(edge === 'n') y0 = clamp(point.y, 0, y1 - Math.min(MIN, y1));
+    return clampCropPos({x: x0, y: y0, w: x1 - x0, h: y1 - y0});
+  }
+  var w, h, x, y;
+  if(edge === 'e' || edge === 'w'){
+    var availW = edge === 'e' ? 1 - x0 : x1;
+    var wantW = edge === 'e' ? point.x - x0 : x1 - point.x;
+    /* maior largura com a proporção que cabe (h <= 1) a partir da
+       borda oposta fixa; menor largura respeitando o mínimo nos
+       dois eixos */
+    var maxW = Math.min(availW, ratio * dispH / dispW);
+    var minW = Math.min(maxW, Math.max(MIN, MIN * ratio * dispH / dispW));
+    w = clamp(wantW, minW, maxW);
+    h = w * dispW / (ratio * dispH);
+    x = edge === 'e' ? x0 : x1 - w;
+    y = clamp(cy - h / 2, 0, 1 - h);
+  } else {
+    var availH = edge === 's' ? 1 - y0 : y1;
+    var wantH = edge === 's' ? point.y - y0 : y1 - point.y;
+    var maxH = Math.min(availH, dispW / (ratio * dispH));
+    var minH = Math.min(maxH, Math.max(MIN, MIN * dispW / (ratio * dispH)));
+    h = clamp(wantH, minH, maxH);
+    w = h * ratio * dispH / dispW;
+    y = edge === 's' ? y0 : y1 - h;
+    x = clamp(cx - w / 2, 0, 1 - w);
+  }
+  return clampCropPos({x: x, y: y, w: w, h: h});
+}
+/* Pinça: amplia/reduz a foto sob a moldura. scale > 1 = dedos se
+   afastando = zoom (retângulo encolhe); scale < 1 = afasta (retângulo
+   cresce até encostar nas beiradas). O ponto da foto sob o centro da
+   pinça (`center`, normalizado na tela) fica sob os dedos. Zoom
+   máximo: retângulo com ~10% do maior enquadramento possível daquela
+   proporção (≈10x); se já estiver menor (ex.: canto arrastado), a
+   pinça não força crescimento — só não encolhe mais. */
+function zoomCropDisplay(rect, center, scale, dispW, dispH){
+  dispW = Math.max(1, Number(dispW) || 1);
+  dispH = Math.max(1, Number(dispH) || 1);
+  scale = Number(scale);
+  if(!isFinite(scale) || scale <= 0) scale = 1;
+  var f = 1 / scale;
+  /* maior retângulo com a mesma proporção que cabe na foto */
+  var aspect = (rect.w * dispW) / Math.max(1e-9, rect.h * dispH);
+  var fitW = Math.min(1, aspect * dispH / dispW);
+  var fitH = fitW * dispW / (aspect * dispH);
+  var fitLong = Math.max(fitW * dispW, fitH * dispH);
+  var longPx = Math.max(rect.w * dispW, rect.h * dispH);
+  var fMin = longPx > 0 ? (0.1 * fitLong) / longPx : 1;
+  /* nunca abaixo do mínimo que o clamp do render aceita sem distorcer */
+  fMin = Math.max(fMin, 0.02 / Math.max(1e-9, Math.min(rect.w, rect.h)));
+  var fMax = Math.min(1 / Math.max(1e-9, rect.w), 1 / Math.max(1e-9, rect.h));
+  var lo = Math.min(fMin, 1);
+  f = clamp(f, lo, Math.max(fMax, lo));
+  var w = rect.w * f, h = rect.h * f;
+  return clampCropPos({
+    x: center.x - (center.x - rect.x) * f,
+    y: center.y - (center.y - rect.y) * f,
+    w: w, h: h
+  });
+}
+/* Trocar de formato mantendo o enquadramento: mesmo centro e mesma
+   largura em px (a foto não dá zoom; só a moldura muda de altura),
+   encolhendo só o necessário para caber na foto. Livre mantém o
+   retângulo como está. */
+function refitCropRatioDisplay(rect, dispW, dispH, ratio){
+  if(!ratio) return clampCropPos({x: rect.x, y: rect.y, w: rect.w, h: rect.h});
+  dispW = Math.max(1, Number(dispW) || 1);
+  dispH = Math.max(1, Number(dispH) || 1);
+  var cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+  var wPx = rect.w * dispW, hPx = wPx / ratio;
+  if(hPx > dispH){ hPx = dispH; wPx = hPx * ratio; }
+  if(wPx > dispW){ wPx = dispW; hPx = wPx / ratio; }
+  var w = wPx / dispW, h = hPx / dispH;
+  return clampCropPos({x: cx - w / 2, y: cy - h / 2, w: w, h: h});
+}
 
 /* Retângulo de corte (em px da imagem de origem) para o ajuste atual. */
 function cropRect(srcW, srcH, crop){
@@ -855,6 +980,7 @@ function buildEditor(item, img){
     btnUndo: null, btnApply: null, btnSave: null, btnUndoStroke: null,
     cropHint: null, cropFrame: null, cropMode: false, btnCropToggle: null,
     cropBar: null, fsCropBtns: {}, cropSnapshot: null, exitCrop: null,
+    cropView: null, cropAnim: null,   /* vista da moldura/foto (2.7.3) */
     prevOverflow: document.body.style.overflow || '',
     /* ferramentas novas */
     tool: 'none', drawColor: '#FF3B30', thickness: 10,
@@ -881,14 +1007,19 @@ function buildEditor(item, img){
       '</div>' +
       '<div class="lum-ed-stage"><canvas class="lum-ed-canvas"></canvas>' +
         '<div class="lum-ed-cropframe" hidden>' +
+          '<span class="lum-ed-crop-handle lum-ed-crop-edge" data-edge="n"></span>' +
+          '<span class="lum-ed-crop-handle lum-ed-crop-edge" data-edge="s"></span>' +
+          '<span class="lum-ed-crop-handle lum-ed-crop-edge" data-edge="e"></span>' +
+          '<span class="lum-ed-crop-handle lum-ed-crop-edge" data-edge="w"></span>' +
           '<span class="lum-ed-crop-handle" data-corner="nw"></span>' +
           '<span class="lum-ed-crop-handle" data-corner="ne"></span>' +
           '<span class="lum-ed-crop-handle" data-corner="sw"></span>' +
           '<span class="lum-ed-crop-handle" data-corner="se"></span>' +
         '</div>' +
         '<span class="lum-ed-orig-badge" hidden>Original</span>' +
-        '<p class="lum-ed-crop-hint" hidden>Arraste os cantos da moldura para cortar; arraste dentro dela para mover o enquadramento.</p></div>' +
+        '<p class="lum-ed-crop-hint" hidden>Arraste a foto para enquadrar · pinça para ampliar · alças para cortar.</p></div>' +
       '<div class="lum-ed-cropbar" hidden>' +
+        '<p class="lum-ed-cropbar-hint">Arraste a foto para enquadrar · pinça para ampliar · alças para cortar</p>' +
         '<div class="lum-ed-cropbar-chips" role="group" aria-label="Formatos de corte"></div>' +
         '<div class="lum-ed-cropbar-actions">' +
           '<button class="btn ghost" type="button" data-act="crop-cancel">Cancelar</button>' +
@@ -1049,7 +1180,7 @@ function buildEditor(item, img){
       renderToCanvas(st.work, adjFull, st.canvas, MAX_PREVIEW_DIM, {preview: true});
       layoutCropFrame();
     } else {
-      if(st.cropFrame) st.cropFrame.hidden = true;
+      clearCropViewStyles();
       renderToCanvas(st.work, st.adj, st.canvas, MAX_PREVIEW_DIM, {
         preview: true, grid: st.showGrid, selected: st.selected, extraStroke: st.currentStroke
       });
@@ -1068,19 +1199,185 @@ function buildEditor(item, img){
     if(typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     else setTimeout(run, 16);
   }
-  /* Posiciona a moldura DOM sobre o canvas (coordenadas da tela). */
+  /* ---------- vista do corte (2.7.3, estilo Google Fotos) ----------
+     A moldura fica encaixada na tela e a FOTO se move/amplia por
+     baixo dela. st.cropView guarda, em px do palco:
+       frame  = retângulo da moldura na tela
+       scaleX/scaleY = tamanho da foto inteira na tela (px por 1.0)
+       originX/originY = canto da foto inteira na tela
+     Invariante: frame = origin + rectD * scale (rectD = retângulo de
+     corte normalizado no espaço da tela). Arrastar/pinçar a foto
+     mantém `frame` e muda origin/scale; arrastar alça mantém
+     origin/scale (foto parada) e muda `frame`; ao soltar a alça, a
+     moldura assenta de volta ao encaixe com animação curta.
+     O retângulo salvo continua sendo adj.crop normalizado na origem,
+     então prévia = salvo por construção. */
+  function cropRectDNow(){
+    return cropDisplayRect(st.adj.crop, st.adj.rot, st.adj.flip);
+  }
+  function setCropFromDisplay(rectD){
+    if(!st.adj.crop) return;
+    var r = cropRectFromDisplay(rectD, st.adj.rot, st.adj.flip);
+    st.adj.crop.x = r.x; st.adj.crop.y = r.y;
+    st.adj.crop.w = r.w; st.adj.crop.h = r.h;
+  }
+  function cropDispSizeNow(){
+    return cropDisplaySize(st.work.width, st.work.height, st.adj.rot);
+  }
+  /* Moldura encaixada: maior tamanho que cabe no palco (margem de
+     24px para as alças de 48px caberem), centrada, com a proporção
+     do retângulo de corte em px. */
+  function fitCropFrame(rectD){
+    var sRect = st.stage.getBoundingClientRect();
+    if(!sRect.width || !sRect.height) return null;
+    var disp = cropDispSizeNow();
+    var aspect = (rectD.w * disp.w) / Math.max(1e-9, rectD.h * disp.h);
+    /* filho absoluto ignora o padding do palco: desconta o safe-area
+       do topo na mão p/ a moldura não entrar embaixo do notch */
+    var padTop = 0;
+    try{
+      if(typeof getComputedStyle === 'function')
+        padTop = parseFloat(getComputedStyle(st.stage).paddingTop) || 0;
+    }catch(e){}
+    var topLimit = Math.max(24, padTop + 8);
+    var availW = Math.max(40, sRect.width - 48);
+    var availH = Math.max(40, sRect.height - topLimit - 24);
+    var w = Math.min(availW, availH * aspect);
+    var h = w / aspect;
+    return {l: (sRect.width - w) / 2, t: topLimit + (availH - h) / 2, w: w, h: h};
+  }
+  function cropViewFromFrame(frame, rectD){
+    var scaleX = frame.w / Math.max(1e-9, rectD.w);
+    var scaleY = frame.h / Math.max(1e-9, rectD.h);
+    return {
+      frame: {l: frame.l, t: frame.t, w: frame.w, h: frame.h},
+      scaleX: scaleX, scaleY: scaleY,
+      originX: frame.l - rectD.x * scaleX,
+      originY: frame.t - rectD.y * scaleY
+    };
+  }
+  function cropViewFromTransform(view, rectD){
+    return {
+      frame: {
+        l: view.originX + rectD.x * view.scaleX,
+        t: view.originY + rectD.y * view.scaleY,
+        w: Math.max(8, rectD.w * view.scaleX),
+        h: Math.max(8, rectD.h * view.scaleY)
+      },
+      scaleX: view.scaleX, scaleY: view.scaleY,
+      originX: view.originX, originY: view.originY
+    };
+  }
+  function fitCropView(){
+    if(!st.adj.crop){ st.cropView = null; return; }
+    var rectD = cropRectDNow();
+    var frame = fitCropFrame(rectD);
+    st.cropView = frame ? cropViewFromFrame(frame, rectD) : null;
+  }
+  function clearCropViewStyles(){
+    st.cropView = null;
+    if(st.cropFrame){
+      st.cropFrame.hidden = true;
+      st.cropFrame.classList.remove('lum-ed-crop-active');
+    }
+    if(st.stage) st.stage.classList.remove('lum-ed-cropview');
+    if(st.canvas){
+      st.canvas.style.left = ''; st.canvas.style.top = '';
+      st.canvas.style.width = ''; st.canvas.style.height = '';
+    }
+  }
+  /* Aplica st.cropView ao DOM: foto (canvas) transformada + moldura. */
   function layoutCropFrame(){
     if(!st.cropFrame) return;
-    if(!st.cropMode || !st.adj.crop){ st.cropFrame.hidden = true; return; }
-    var cRect = st.canvas.getBoundingClientRect();
-    var sRect = st.stage.getBoundingClientRect();
-    if(!cRect.width || !cRect.height){ st.cropFrame.hidden = true; return; }
-    var d = cropDisplayRect(st.adj.crop, st.adj.rot, st.adj.flip);
+    if(!st.cropMode || !st.adj.crop){ clearCropViewStyles(); return; }
+    if(!st.cropView) fitCropView();
+    if(!st.cropView){ st.cropFrame.hidden = true; return; }
+    var v = st.cropView;
+    st.stage.classList.add('lum-ed-cropview');
+    st.canvas.style.left = v.originX + 'px';
+    st.canvas.style.top = v.originY + 'px';
+    st.canvas.style.width = v.scaleX + 'px';
+    st.canvas.style.height = v.scaleY + 'px';
     st.cropFrame.hidden = false;
-    st.cropFrame.style.left = (cRect.left - sRect.left + d.x * cRect.width) + 'px';
-    st.cropFrame.style.top = (cRect.top - sRect.top + d.y * cRect.height) + 'px';
-    st.cropFrame.style.width = Math.max(8, d.w * cRect.width) + 'px';
-    st.cropFrame.style.height = Math.max(8, d.h * cRect.height) + 'px';
+    st.cropFrame.style.left = v.frame.l + 'px';
+    st.cropFrame.style.top = v.frame.t + 'px';
+    st.cropFrame.style.width = v.frame.w + 'px';
+    st.cropFrame.style.height = v.frame.h + 'px';
+  }
+  function cancelCropAnim(snapToTarget){
+    var anim = st.cropAnim;
+    if(!anim) return;
+    st.cropAnim = null;
+    if(anim.raf && typeof cancelAnimationFrame === 'function'){
+      try{ cancelAnimationFrame(anim.raf); }catch(e){}
+    }
+    if(snapToTarget && anim.targetRectD && st.adj.crop){
+      setCropFromDisplay(anim.targetRectD);
+      fitCropView();
+      layoutCropFrame();
+    }
+  }
+  /* Animação curta e suave (troca de formato / assentamento). Nunca
+     roda durante gesto: pointerdown cancela congelando onde está. */
+  function animateCrop(step, durMs, targetRectD){
+    cancelCropAnim(false);
+    if(typeof requestAnimationFrame !== 'function'){ step(1); return; }
+    var anim = {raf: 0, targetRectD: targetRectD || null};
+    st.cropAnim = anim;
+    var start = null;
+    var tick = function(ts){
+      if(st.cropAnim !== anim || session !== st){ st.cropAnim = null; return; }
+      if(start === null) start = ts;
+      var t = durMs > 0 ? Math.min(1, (ts - start) / durMs) : 1;
+      var eased = 1 - Math.pow(1 - t, 3);
+      step(eased);
+      if(t < 1) anim.raf = requestAnimationFrame(tick);
+      else st.cropAnim = null;
+    };
+    anim.raf = requestAnimationFrame(tick);
+  }
+  /* Troca de formato: interpola o retângulo (centro preservado pela
+     função pura) e a moldura encaixa a cada passo — sem salto. */
+  function animateCropTo(rectDTarget){
+    var from = cropRectDNow();
+    animateCrop(function(t){
+      var rectD = {
+        x: from.x + (rectDTarget.x - from.x) * t,
+        y: from.y + (rectDTarget.y - from.y) * t,
+        w: from.w + (rectDTarget.w - from.w) * t,
+        h: from.h + (rectDTarget.h - from.h) * t
+      };
+      setCropFromDisplay(rectD);
+      var frame = fitCropFrame(rectD);
+      if(frame) st.cropView = cropViewFromFrame(frame, rectD);
+      layoutCropFrame();
+    }, 200, rectDTarget);
+  }
+  /* Ao soltar uma alça (ou pinça que começou numa alça), a moldura
+     volta ao encaixe da tela com a foto junto — assentamento suave,
+     sem mudar o retângulo de corte. */
+  function settleCropView(){
+    if(!st.cropMode || !st.adj.crop || !st.cropView) return;
+    var rectD = cropRectDNow();
+    var target = fitCropFrame(rectD);
+    if(!target) return;
+    var from = {l: st.cropView.frame.l, t: st.cropView.frame.t,
+                w: st.cropView.frame.w, h: st.cropView.frame.h};
+    if(Math.abs(from.l - target.l) < 1 && Math.abs(from.t - target.t) < 1 &&
+       Math.abs(from.w - target.w) < 1 && Math.abs(from.h - target.h) < 1){
+      layoutCropFrame();
+      return;
+    }
+    animateCrop(function(t){
+      var frame = {
+        l: from.l + (target.l - from.l) * t,
+        t: from.t + (target.t - from.t) * t,
+        w: from.w + (target.w - from.w) * t,
+        h: from.h + (target.h - from.h) * t
+      };
+      st.cropView = cropViewFromFrame(frame, rectD);
+      layoutCropFrame();
+    }, 180, null);
   }
   function syncCropModeUI(){
     /* 2.7.2: corte em tela cheia — painel some, foto grande,
@@ -1107,17 +1404,27 @@ function buildEditor(item, img){
      sem tocar nas outras edições. */
   function enterCrop(before){
     if(!st.cropMode) st.cropSnapshot = before || cropStateNow();
+    cancelCropAnim(false);
     st.cropMode = true;
+    st.cropView = null;   /* encaixa a moldura na tela cheia */
     st.tool = 'none'; st.selected = null; syncToolButtons();
     hideOriginal();
     syncCropModeUI();
     renderPreview();
+    var refitIdle = function(){
+      if(st.cropMode && !st.gesture && !st.cropAnim){
+        fitCropView(); layoutCropFrame();
+      }
+    };
     if(typeof requestAnimationFrame === 'function')
-      requestAnimationFrame(layoutCropFrame);
-    setTimeout(layoutCropFrame, 60);
+      requestAnimationFrame(refitIdle);
+    setTimeout(refitIdle, 60);
   }
   function exitCrop(apply){
     if(!st.cropMode) return;
+    /* Pronto no meio da animação de formato: vale o destino, não o
+       meio do caminho. Cancelar restaura o snapshot de qualquer jeito. */
+    cancelCropAnim(!!apply);
     if(!apply && st.cropSnapshot){
       st.adj.crop = cloneCrop(st.cropSnapshot.crop);
       st.adj.rot = st.cropSnapshot.rot;
@@ -1126,6 +1433,8 @@ function buildEditor(item, img){
     st.cropSnapshot = null;
     st.cropMode = false;
     st.gesture = null;
+    st.pointers = {};
+    clearCropViewStyles();
     syncCropModeUI();
     renderPreview();
   }
@@ -1405,11 +1714,26 @@ function buildEditor(item, img){
   /* corte: botão em destaque + formatos, no topo do editor;
      tocar abre a sessão de corte em TELA CHEIA (2.7.2) */
   function applyCropFormat(c){
-    if(c.id === 'original'){ st.adj.crop = null; return; }
-    var center = st.adj.crop
-      ? {x: st.adj.crop.x + st.adj.crop.w / 2, y: st.adj.crop.y + st.adj.crop.h / 2}
-      : null;
-    st.adj.crop = makeCrop(st.work.width, st.work.height, c.id, c.ratio, st.adj.rot, center);
+    if(c.id === 'original'){
+      cancelCropAnim(false);
+      st.adj.crop = null;
+      clearCropViewStyles();
+      return;
+    }
+    if(st.adj.crop){
+      /* Mantém o enquadramento: mesmo centro e mesma largura (a foto
+         não dá zoom), só a moldura muda de proporção — com animação
+         curta na tela cheia, sem salto. Livre mantém o retângulo. */
+      var disp = cropDispSizeNow();
+      var rectD = refitCropRatioDisplay(cropRectDNow(), disp.w, disp.h, c.ratio);
+      st.adj.crop.id = c.id;
+      st.adj.crop.ratio = c.ratio;
+      if(st.cropMode) animateCropTo(rectD);
+      else setCropFromDisplay(rectD);
+      return;
+    }
+    st.adj.crop = makeCrop(st.work.width, st.work.height, c.id, c.ratio, st.adj.rot);
+    st.cropView = null;
   }
   st.btnCropToggle = q('[data-act=crop-toggle]');
   st.btnCropToggle.onclick = function(){
@@ -1501,6 +1825,8 @@ function buildEditor(item, img){
     renderPreview();
   };
   function doRotate(){
+    cancelCropAnim(false);
+    st.cropView = null;   /* proporção na tela muda: reencaixa */
     st.adj.rot = (st.adj.rot + 90) % 360;
     /* a proporção travada vale para o resultado: refaz a moldura
        mantendo o centro, senão 9:16 viraria 16:9 ao girar */
@@ -1515,6 +1841,8 @@ function buildEditor(item, img){
       requestAnimationFrame(layoutCropFrame);
   }
   function doFlip(){
+    cancelCropAnim(false);
+    st.cropView = null;   /* moldura espelha junto com a foto */
     st.adj.flip = !st.adj.flip;
     renderPreview();
     if(st.cropMode && typeof requestAnimationFrame === 'function')
@@ -1637,23 +1965,79 @@ function buildEditor(item, img){
     return {x: (e.clientX - rect.left) / rect.width,
             y: (e.clientY - rect.top) / rect.height};
   }
+  /* Qual alça o dedo pegou: o elemento tocado manda; senão, proximidade
+     (canto até 32px, meio da borda até 30px) — alvo generoso p/ dedo. */
+  function hitCropHandle(e){
+    var ds = e.target && e.target.dataset ? e.target.dataset : null;
+    if(ds && ds.corner) return {kind: 'corner', corner: ds.corner};
+    if(ds && ds.edge) return {kind: 'edge', edge: ds.edge};
+    if(!st.cropView) return null;
+    var sRect = st.stage.getBoundingClientRect();
+    var px = e.clientX - sRect.left, py = e.clientY - sRect.top;
+    var f = st.cropView.frame;
+    var corners = [
+      {corner: 'nw', x: f.l, y: f.t}, {corner: 'ne', x: f.l + f.w, y: f.t},
+      {corner: 'sw', x: f.l, y: f.t + f.h}, {corner: 'se', x: f.l + f.w, y: f.t + f.h}
+    ];
+    var i, best = null, bestDist = 32;
+    for(i = 0; i < corners.length; i++){
+      var dc = Math.hypot(px - corners[i].x, py - corners[i].y);
+      if(dc <= bestDist){ bestDist = dc; best = {kind: 'corner', corner: corners[i].corner}; }
+    }
+    if(best) return best;
+    var edges = [
+      {edge: 'n', x: f.l + f.w / 2, y: f.t}, {edge: 's', x: f.l + f.w / 2, y: f.t + f.h},
+      {edge: 'w', x: f.l, y: f.t + f.h / 2}, {edge: 'e', x: f.l + f.w, y: f.t + f.h / 2}
+    ];
+    bestDist = 30;
+    for(i = 0; i < edges.length; i++){
+      var de = Math.hypot(px - edges[i].x, py - edges[i].y);
+      if(de <= bestDist){ bestDist = de; best = {kind: 'edge', edge: edges[i].edge}; }
+    }
+    return best;
+  }
+  function cropGestureActive(on){
+    if(st.cropFrame) st.cropFrame.classList.toggle('lum-ed-crop-active', !!on);
+  }
+  /* Segundo dedo durante qualquer gesto de corte vira pinça, a partir
+     do estado atual (sem salto): moldura congela onde está e a foto
+     amplia/reduz por baixo, em torno do centro da pinça. */
+  function startCropPinch(){
+    var ids = Object.keys(st.pointers);
+    var p1 = st.pointers[ids[0]], p2 = st.pointers[ids[1]];
+    var center = {x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2};
+    var photoCenter = displayPoint({clientX: center.x, clientY: center.y}) ||
+                      {x: 0.5, y: 0.5};
+    st.gesture = {
+      mode: 'crop-pinch',
+      startRectD: cropRectDNow(),
+      dist0: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+      center0: center,
+      photoCenter: {x: clamp(photoCenter.x, 0, 1), y: clamp(photoCenter.y, 0, 1)},
+      frame: {l: st.cropView.frame.l, t: st.cropView.frame.t,
+              w: st.cropView.frame.w, h: st.cropView.frame.h}
+    };
+  }
+
   st.stage.addEventListener('pointerdown', function(e){
     if(st.cropMode && st.adj.crop){
-      if(st.gesture) return; /* segundo dedo não rouba o arraste */
-      /* Modo corte: canto redimensiona, dentro da moldura move. */
-      var dp = displayPoint(e);
-      if(!dp) return;
-      var corner = e.target && e.target.dataset ? e.target.dataset.corner : null;
-      var dRect = cropDisplayRect(st.adj.crop, st.adj.rot, st.adj.flip);
-      var inside = dp.x >= dRect.x && dp.x <= dRect.x + dRect.w &&
-                   dp.y >= dRect.y && dp.y <= dRect.y + dRect.h;
-      if(!corner && !inside) return;
+      if(pointerCount() >= 2) return; /* terceiro dedo é ignorado */
+      if(!st.cropView){ fitCropView(); layoutCropFrame(); }
+      if(!st.cropView) return;
       e.preventDefault();
       hideOriginal();
+      cancelCropAnim(false); /* congela onde está, sem salto */
       st.pointers[e.pointerId] = {x: e.clientX, y: e.clientY};
       try{ st.stage.setPointerCapture(e.pointerId); }catch(err){}
-      var srcP = cropPointFromDisplay(dp, st.adj.rot, st.adj.flip);
-      if(corner){
+      cropGestureActive(true);
+      if(pointerCount() === 2){ startCropPinch(); return; }
+      /* Um dedo: alça (canto/borda) redimensiona a moldura sobre a
+         foto parada; qualquer outro lugar — dentro ou fora da
+         moldura — arrasta a FOTO por baixo dela. */
+      var hit = hitCropHandle(e);
+      if(hit && hit.kind === 'corner'){
+        var dp = displayPoint(e) || {x: 0.5, y: 0.5};
+        var srcP = cropPointFromDisplay(dp, st.adj.rot, st.adj.flip);
         /* âncora = canto oposto ao arrastado, na origem */
         var c = st.adj.crop;
         var corners = [
@@ -1666,11 +2050,14 @@ function buildEditor(item, img){
           if(dist > best){ best = dist; anchor = pt; }
         });
         st.gesture = {mode: 'crop-resize', id: e.pointerId, anchor: anchor};
+      } else if(hit && hit.kind === 'edge'){
+        st.gesture = {mode: 'crop-edge', id: e.pointerId, edge: hit.edge,
+                      startRectD: cropRectDNow()};
       } else {
-        st.gesture = {mode: 'crop-move', id: e.pointerId,
-                      startSrc: srcP,
-                      startRect: {x: st.adj.crop.x, y: st.adj.crop.y,
-                                  w: st.adj.crop.w, h: st.adj.crop.h}};
+        st.gesture = {mode: 'crop-pan', id: e.pointerId,
+                      startRectD: cropRectDNow(),
+                      startX: e.clientX, startY: e.clientY,
+                      scaleX: st.cropView.scaleX, scaleY: st.cropView.scaleY};
       }
       return;
     }
@@ -1751,19 +2138,59 @@ function buildEditor(item, img){
       }
       return;
     }
-    if(e.pointerId !== g.id) return;
-    if((g.mode === 'crop-resize' || g.mode === 'crop-move') && st.adj.crop){
-      var dp2 = displayPoint(e);
-      if(!dp2) return;
+    if(g.mode === 'crop-pinch' && st.adj.crop){
+      var cids = Object.keys(st.pointers);
+      if(cids.length < 2) return;
       e.preventDefault();
-      var srcP2 = cropPointFromDisplay(
-        {x: clamp(dp2.x, 0, 1), y: clamp(dp2.y, 0, 1)}, st.adj.rot, st.adj.flip);
-      var next = g.mode === 'crop-resize'
-        ? resizeCropRect(g.anchor, srcP2, st.work.width, st.work.height,
-                         st.adj.crop.ratio, st.adj.rot)
-        : moveCropRect(g.startRect, srcP2.x - g.startSrc.x, srcP2.y - g.startSrc.y);
-      st.adj.crop.x = next.x; st.adj.crop.y = next.y;
-      st.adj.crop.w = next.w; st.adj.crop.h = next.h;
+      var cp1 = st.pointers[cids[0]], cp2 = st.pointers[cids[1]];
+      var dist = Math.max(1, Math.hypot(cp2.x - cp1.x, cp2.y - cp1.y));
+      var center = {x: (cp1.x + cp2.x) / 2, y: (cp1.y + cp2.y) / 2};
+      var disp = cropDispSizeNow();
+      /* zoom em torno do ponto da foto sob os dedos + arrasto do
+         centro da pinça (a foto acompanha os dois dedos) */
+      var rectD = zoomCropDisplay(g.startRectD, g.photoCenter,
+                                  dist / g.dist0, disp.w, disp.h);
+      rectD = panCropDisplay(rectD,
+        (center.x - g.center0.x) / (g.frame.w / rectD.w),
+        (center.y - g.center0.y) / (g.frame.h / rectD.h));
+      setCropFromDisplay(rectD);
+      st.cropView = cropViewFromFrame(g.frame, rectD);
+      layoutCropFrame();
+      return;
+    }
+    if(e.pointerId !== g.id) return;
+    if((g.mode === 'crop-resize' || g.mode === 'crop-edge' ||
+        g.mode === 'crop-pan') && st.adj.crop && st.cropView){
+      e.preventDefault();
+      if(g.mode === 'crop-pan'){
+        /* dedo puxa a foto: retângulo anda ao contrário (panCropDisplay),
+           moldura parada na tela */
+        var panRectD = panCropDisplay(g.startRectD,
+          (e.clientX - g.startX) / g.scaleX,
+          (e.clientY - g.startY) / g.scaleY);
+        setCropFromDisplay(panRectD);
+        st.cropView = cropViewFromFrame(st.cropView.frame, panRectD);
+      } else if(g.mode === 'crop-edge'){
+        var edp = displayPoint(e);
+        if(!edp) return;
+        var edisp = cropDispSizeNow();
+        var edgeRectD = resizeCropEdgeDisplay(g.startRectD, g.edge,
+          {x: clamp(edp.x, 0, 1), y: clamp(edp.y, 0, 1)},
+          edisp.w, edisp.h, st.adj.crop.ratio);
+        setCropFromDisplay(edgeRectD);
+        /* foto parada: moldura acompanha o dedo */
+        st.cropView = cropViewFromTransform(st.cropView, edgeRectD);
+      } else {
+        var dp2 = displayPoint(e);
+        if(!dp2) return;
+        var srcP2 = cropPointFromDisplay(
+          {x: clamp(dp2.x, 0, 1), y: clamp(dp2.y, 0, 1)}, st.adj.rot, st.adj.flip);
+        var next = resizeCropRect(g.anchor, srcP2, st.work.width, st.work.height,
+                                  st.adj.crop.ratio, st.adj.rot);
+        st.adj.crop.x = next.x; st.adj.crop.y = next.y;
+        st.adj.crop.w = next.w; st.adj.crop.h = next.h;
+        st.cropView = cropViewFromTransform(st.cropView, cropRectDNow());
+      }
       layoutCropFrame();
       return;
     }
@@ -1799,6 +2226,24 @@ function buildEditor(item, img){
   function endPointer(e){
     delete st.pointers[e.pointerId];
     var g = st.gesture;
+    if(g && g.mode.indexOf('crop-') === 0){
+      if(g.mode === 'crop-pinch' && pointerCount() === 1 && st.cropView){
+        /* levantou um dedo da pinça: o que ficou continua arrastando
+           a foto a partir de onde está, sem salto */
+        var restId = Object.keys(st.pointers)[0];
+        var rest = st.pointers[restId];
+        st.gesture = {mode: 'crop-pan', id: isNaN(Number(restId)) ? restId : Number(restId),
+                      startRectD: cropRectDNow(),
+                      startX: rest.x, startY: rest.y,
+                      scaleX: st.cropView.scaleX, scaleY: st.cropView.scaleY};
+      } else if(pointerCount() === 0){
+        st.gesture = null;
+        cropGestureActive(false);
+        settleCropView();
+      }
+      hideOriginal();
+      return;
+    }
     if(g && g.mode === 'draw' && e.pointerId === g.id && st.currentStroke){
       var s = st.currentStroke;
       st.currentStroke = null;
@@ -1826,7 +2271,13 @@ function buildEditor(item, img){
     else closeEditor();
   };
   document.addEventListener('keydown', st.onKey, true);
-  st.onResize = function(){ layoutCropFrame(); };
+  st.onResize = function(){
+    if(st.cropMode && st.adj.crop && !st.gesture){
+      cancelCropAnim(false);
+      fitCropView();
+    }
+    layoutCropFrame();
+  };
   try{ window.addEventListener('resize', st.onResize); }catch(e){}
 
   /* ---------- salvar (sempre cópia; original intacto) ---------- */
@@ -2049,16 +2500,23 @@ try{
 }
 try{
   window.LuminaEditorPro = {
-    version: '2.7.2',
+    version: '2.7.3',
     CROP_RATIOS: CROP_RATIOS,
     cropRect: cropRect,
     defaultCropRect: defaultCropRect,
     makeCrop: makeCrop,
     resizeCropRect: resizeCropRect,
     moveCropRect: moveCropRect,
+    clampCropRect: clampCropRect,
     cropDisplayRect: cropDisplayRect,
+    cropRectFromDisplay: cropRectFromDisplay,
+    cropDisplaySize: cropDisplaySize,
     cropPointToDisplay: cropPointToDisplay,
     cropPointFromDisplay: cropPointFromDisplay,
+    panCropDisplay: panCropDisplay,
+    resizeCropEdgeDisplay: resizeCropEdgeDisplay,
+    zoomCropDisplay: zoomCropDisplay,
+    refitCropRatioDisplay: refitCropRatioDisplay,
     defaultFine: defaultFine,
     applyFineAdjustments: applyFineAdjustments,
     pixelateImageData: pixelateImageData,

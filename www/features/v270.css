@@ -94,3 +94,9 @@
 .v270-result{background:#1F1F1F;border:1px solid #2D2E30;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13.5px;line-height:1.5;word-break:break-word}
 .v270-result strong{color:#E3E3E3}
 .v270-result small{display:block;color:#9AA0A6}
+
+/* ---- aba Cortes: linha do tempo (2.7.3) ----
+   O componente (.ltl) mora em styles.css; aqui só o respiro dentro
+   do painel e o rótulo ao vivo (remover X–Y / dividir em Z). */
+.v270-panel .ltl{margin:4px -10px 2px}
+.v270-cut-label{color:#E3E3E3;font-size:14.5px;font-weight:700;text-align:center;margin:2px 0 6px;font-variant-numeric:tabular-nums;min-height:20px}
