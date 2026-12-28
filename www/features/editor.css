@@ -50,3 +50,29 @@
 .lum-ed-check{display:flex;align-items:center;gap:7px;font-size:13px;color:#E3E3E3}
 .lum-ed-check input{width:18px;height:18px;accent-color:#A8C7FA}
 .lum-ed-compress-info{font-size:13px;color:#A8C7FA;margin:10px 0 0;line-height:1.45}
+
+/* 2.7.1: corte visível — moldura com cantos arrastáveis */
+.lum-ed-crop-label{color:#A8C7FA;font-size:13px}
+.lum-ed-crop-toggle{font-weight:700;border-color:#A8C7FA;color:#A8C7FA;padding:10px 18px}
+.lum-ed-crop-toggle.active{background:#A8C7FA;color:#131314}
+.lum-ed-crops{margin-top:8px}
+.lum-ed-crop{padding:9px 14px;font-weight:600}
+.lum-ed-crop-help{margin-top:8px}
+.lum-ed-cropframe{position:absolute;border:2px solid #fff;box-sizing:border-box;
+  box-shadow:0 0 0 9999px rgba(0,0,0,.55);touch-action:none;cursor:move;z-index:3;
+  background:
+    linear-gradient(to right,transparent calc(33.333% - 1px),rgba(255,255,255,.45) calc(33.333% - 1px),rgba(255,255,255,.45) calc(33.333% + 0px),transparent calc(33.333% + 0px)),
+    linear-gradient(to right,transparent calc(66.666% - 1px),rgba(255,255,255,.45) calc(66.666% - 1px),rgba(255,255,255,.45) calc(66.666% + 0px),transparent calc(66.666% + 0px)),
+    linear-gradient(to bottom,transparent calc(33.333% - 1px),rgba(255,255,255,.45) calc(33.333% - 1px),rgba(255,255,255,.45) calc(33.333% + 0px),transparent calc(33.333% + 0px)),
+    linear-gradient(to bottom,transparent calc(66.666% - 1px),rgba(255,255,255,.45) calc(66.666% - 1px),rgba(255,255,255,.45) calc(66.666% + 0px),transparent calc(66.666% + 0px))}
+.lum-ed-cropframe[hidden]{display:none}
+.lum-ed-crop-handle{position:absolute;width:48px;height:48px;touch-action:none;z-index:4}
+.lum-ed-crop-handle::after{content:'';position:absolute;width:22px;height:22px;border:4px solid #A8C7FA}
+.lum-ed-crop-handle[data-corner=nw]{left:-24px;top:-24px}
+.lum-ed-crop-handle[data-corner=nw]::after{left:18px;top:18px;border-right:none;border-bottom:none;border-top-left-radius:6px}
+.lum-ed-crop-handle[data-corner=ne]{right:-24px;top:-24px}
+.lum-ed-crop-handle[data-corner=ne]::after{right:18px;top:18px;border-left:none;border-bottom:none;border-top-right-radius:6px}
+.lum-ed-crop-handle[data-corner=sw]{left:-24px;bottom:-24px}
+.lum-ed-crop-handle[data-corner=sw]::after{left:18px;bottom:18px;border-right:none;border-top:none;border-bottom-left-radius:6px}
+.lum-ed-crop-handle[data-corner=se]{right:-24px;bottom:-24px}
+.lum-ed-crop-handle[data-corner=se]::after{right:18px;bottom:18px;border-left:none;border-top:none;border-bottom-right-radius:6px}
