@@ -8,7 +8,7 @@
 'use strict';
 /* Versão do app — fonte única para o rodapé e o diagnóstico.
    Manter igual à "version" do package.json a cada release. */
-const APP_VERSION = '2.7.1';
+const APP_VERSION = '2.7.2';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const grid = $('#grid'), albumsEl = $('#albums'), countEl = $('#count'), hintEl = $('#sourceHint');
@@ -613,7 +613,11 @@ function handleBackButton(){
   // Cortar vídeo aberto: fecha o corte antes de qualquer outra ação.
   if(isTrimOpen()){ if(!trimBusy) closeTrim(); return; }
   // Overlays das features v2.3.0 (editor, mapa, liberar espaço, duplicadas): fecham antes de qualquer outra ação.
-  if(window.LuminaEditor && document.querySelector('.lum-ed-overlay')){ window.LuminaEditor.closeEditor(); return; }
+  if(window.LuminaEditor && document.querySelector('.lum-ed-overlay')){
+    // Na tela de corte (2.7.2), VOLTAR cancela só o corte e volta ao editor.
+    if(window.LuminaEditor.handleBack && window.LuminaEditor.handleBack()) return;
+    window.LuminaEditor.closeEditor(); return;
+  }
   if(window.LuminaMap && window.LuminaMap.isOpen()){ window.LuminaMap.closeMap(); return; }
   if(window.LuminaFreeSpace && window.LuminaFreeSpace.isOpen()){ window.LuminaFreeSpace.closeFreeSpace(); return; }
   const dupEl = document.getElementById('dupScreen');

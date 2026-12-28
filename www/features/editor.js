@@ -854,6 +854,7 @@ function buildEditor(item, img){
     valBri: null, valCon: null, valSat: null,
     btnUndo: null, btnApply: null, btnSave: null, btnUndoStroke: null,
     cropHint: null, cropFrame: null, cropMode: false, btnCropToggle: null,
+    cropBar: null, fsCropBtns: {}, cropSnapshot: null, exitCrop: null,
     prevOverflow: document.body.style.overflow || '',
     /* ferramentas novas */
     tool: 'none', drawColor: '#FF3B30', thickness: 10,
@@ -887,6 +888,15 @@ function buildEditor(item, img){
         '</div>' +
         '<span class="lum-ed-orig-badge" hidden>Original</span>' +
         '<p class="lum-ed-crop-hint" hidden>Arraste os cantos da moldura para cortar; arraste dentro dela para mover o enquadramento.</p></div>' +
+      '<div class="lum-ed-cropbar" hidden>' +
+        '<div class="lum-ed-cropbar-chips" role="group" aria-label="Formatos de corte"></div>' +
+        '<div class="lum-ed-cropbar-actions">' +
+          '<button class="btn ghost" type="button" data-act="crop-cancel">Cancelar</button>' +
+          '<button class="btn" type="button" data-act="crop-rotate">⟳ Girar</button>' +
+          '<button class="btn" type="button" data-act="crop-flip">⇋ Espelhar</button>' +
+          '<button class="btn primary lum-ed-crop-done" type="button" data-act="crop-done">✓ Pronto</button>' +
+        '</div>' +
+      '</div>' +
       '<p class="lum-ed-hold-hint">Segure o dedo na foto para ver o antes (original); solte para voltar ao depois.</p>' +
       '<div class="lum-ed-controls">' +
         '<div class="lum-ed-label lum-ed-crop-label">✂️ Cortar foto</div>' +
@@ -896,7 +906,7 @@ function buildEditor(item, img){
           '<button class="btn" type="button" data-act="flip">⇋ Espelhar</button>' +
         '</div>' +
         '<div class="lum-ed-row lum-ed-crops"></div>' +
-        '<p class="lum-ed-sec-hint lum-ed-crop-help">Toque num formato (ou em Cortar) e arraste os cantos da moldura sobre a foto. “Original” desfaz o corte.</p>' +
+        '<p class="lum-ed-sec-hint lum-ed-crop-help">Toque num formato (ou em Cortar) e a foto abre em tela cheia para cortar. “Original” desfaz o corte.</p>' +
         '<div class="lum-ed-label">Filtro</div>' +
         '<div class="lum-ed-presets"></div>' +
         '<div class="lum-ed-label">Ajustes</div>' +
@@ -1012,6 +1022,7 @@ function buildEditor(item, img){
   st.stage = overlay.querySelector('.lum-ed-stage');
   st.cropHint = overlay.querySelector('.lum-ed-crop-hint');
   st.cropFrame = overlay.querySelector('.lum-ed-cropframe');
+  st.cropBar = overlay.querySelector('.lum-ed-cropbar');
   var titleSmall = overlay.querySelector('.lum-ed-title small');
   if(titleSmall) titleSmall.textContent = item.name || '';
   session = st;
@@ -1027,7 +1038,7 @@ function buildEditor(item, img){
   function renderPreview(){
     if(!session || session !== st || st.showingOriginal) return;
     st.compress.dirty = true;
-    if(st.cropMode && st.adj.crop){
+    if(st.cropMode){
       /* Modo corte: mostra a foto INTEIRA (com giro/espelho/filtro) e a
          moldura por cima; desenho/adesivo/texto/endireitar/formato
          status voltam ao sair — eles vivem no quadro já cortado. */
@@ -1072,20 +1083,56 @@ function buildEditor(item, img){
     st.cropFrame.style.height = Math.max(8, d.h * cRect.height) + 'px';
   }
   function syncCropModeUI(){
+    /* 2.7.2: corte em tela cheia — painel some, foto grande,
+       barrinha de formatos/ações embaixo. */
+    overlay.classList.toggle('lum-ed-cropping', st.cropMode);
+    if(st.cropBar) st.cropBar.hidden = !st.cropMode;
     if(st.btnCropToggle){
-      st.btnCropToggle.textContent = st.cropMode ? '✓ Pronto' : '✂️ Cortar';
-      st.btnCropToggle.classList.toggle('active', st.cropMode);
+      st.btnCropToggle.textContent = '✂️ Cortar';
+      st.btnCropToggle.classList.toggle('active', !!st.adj.crop);
     }
     if(st.cropHint) st.cropHint.hidden = !st.cropMode;
     syncCropButtons();
   }
-  function setCropMode(on){
-    st.cropMode = !!on && !!st.adj.crop;
-    if(st.cropMode){ st.tool = 'none'; st.selected = null; syncToolButtons(); }
+  function cloneCrop(c){
+    return c ? {id: c.id, ratio: c.ratio, x: c.x, y: c.y, w: c.w, h: c.h,
+                ox: c.ox, oy: c.oy} : null;
+  }
+  function cropStateNow(){
+    return {crop: cloneCrop(st.adj.crop), rot: st.adj.rot, flip: st.adj.flip};
+  }
+  /* Entra na sessão de corte em tela cheia. `before` é o estado
+     (corte/giro/espelho) de ANTES do toque que abriu a sessão —
+     Cancelar e o voltar do Android restauram exatamente isso,
+     sem tocar nas outras edições. */
+  function enterCrop(before){
+    if(!st.cropMode) st.cropSnapshot = before || cropStateNow();
+    st.cropMode = true;
+    st.tool = 'none'; st.selected = null; syncToolButtons();
+    hideOriginal();
     syncCropModeUI();
     renderPreview();
-    if(st.cropMode && typeof requestAnimationFrame === 'function')
+    if(typeof requestAnimationFrame === 'function')
       requestAnimationFrame(layoutCropFrame);
+    setTimeout(layoutCropFrame, 60);
+  }
+  function exitCrop(apply){
+    if(!st.cropMode) return;
+    if(!apply && st.cropSnapshot){
+      st.adj.crop = cloneCrop(st.cropSnapshot.crop);
+      st.adj.rot = st.cropSnapshot.rot;
+      st.adj.flip = st.cropSnapshot.flip;
+    }
+    st.cropSnapshot = null;
+    st.cropMode = false;
+    st.gesture = null;
+    syncCropModeUI();
+    renderPreview();
+  }
+  st.exitCrop = exitCrop;
+  function setCropMode(on){
+    if(on) enterCrop();
+    else exitCrop(true);
   }
   function syncPresetButtons(){
     Object.keys(st.presetBtns).forEach(function(k){
@@ -1093,10 +1140,12 @@ function buildEditor(item, img){
     });
   }
   function syncCropButtons(){
-    Object.keys(st.cropBtns).forEach(function(id){
-      var active = (!st.adj.crop && id === 'original') ||
-        (!!st.adj.crop && st.adj.crop.id === id);
-      st.cropBtns[id].classList.toggle('active', !!active);
+    [st.cropBtns, st.fsCropBtns].forEach(function(set){
+      Object.keys(set).forEach(function(id){
+        var active = (!st.adj.crop && id === 'original') ||
+          (!!st.adj.crop && st.adj.crop.id === id);
+        set[id].classList.toggle('active', !!active);
+      });
     });
   }
   function syncSliders(){
@@ -1353,16 +1402,24 @@ function buildEditor(item, img){
     };
   });
 
-  /* corte: botão em destaque + formatos, no topo do editor */
+  /* corte: botão em destaque + formatos, no topo do editor;
+     tocar abre a sessão de corte em TELA CHEIA (2.7.2) */
+  function applyCropFormat(c){
+    if(c.id === 'original'){ st.adj.crop = null; return; }
+    var center = st.adj.crop
+      ? {x: st.adj.crop.x + st.adj.crop.w / 2, y: st.adj.crop.y + st.adj.crop.h / 2}
+      : null;
+    st.adj.crop = makeCrop(st.work.width, st.work.height, c.id, c.ratio, st.adj.rot, center);
+  }
   st.btnCropToggle = q('[data-act=crop-toggle]');
   st.btnCropToggle.onclick = function(){
-    if(st.cropMode){ setCropMode(false); return; }
+    var before = cropStateNow();
     if(!st.adj.crop)
       st.adj.crop = makeCrop(st.work.width, st.work.height, 'livre', 0, st.adj.rot);
-    setCropMode(true);
-    safeToast('Arraste os cantos da moldura para cortar a foto.');
+    enterCrop(before);
   };
   var cropsEl = overlay.querySelector('.lum-ed-crops');
+  var fsChipsEl = overlay.querySelector('.lum-ed-cropbar-chips');
   CROP_RATIOS.forEach(function(c){
     var b = document.createElement('button');
     b.className = 'btn lum-ed-crop' + (c.id === 'original' ? ' active' : '');
@@ -1372,19 +1429,38 @@ function buildEditor(item, img){
     b.onclick = function(){
       if(c.id === 'original'){
         st.adj.crop = null;
-        setCropMode(false);
+        syncCropModeUI(); renderPreview();
         safeToast('Corte removido: foto inteira.');
         return;
       }
-      var center = st.adj.crop
-        ? {x: st.adj.crop.x + st.adj.crop.w / 2, y: st.adj.crop.y + st.adj.crop.h / 2}
-        : null;
-      st.adj.crop = makeCrop(st.work.width, st.work.height, c.id, c.ratio, st.adj.rot, center);
-      setCropMode(true);
+      var before = cropStateNow();
+      applyCropFormat(c);
+      enterCrop(before);
     };
     cropsEl.appendChild(b);
     st.cropBtns[c.id] = b;
+    /* mesmo formato na barrinha da tela cheia: troca sem sair */
+    var fb = document.createElement('button');
+    fb.className = 'btn lum-ed-crop lum-ed-fs-chip' + (c.id === 'original' ? ' active' : '');
+    fb.type = 'button';
+    fb.textContent = c.label;
+    fb.dataset.cropId = c.id;
+    fb.onclick = function(){
+      applyCropFormat(c);
+      syncCropButtons();
+      renderPreview();
+      if(typeof requestAnimationFrame === 'function')
+        requestAnimationFrame(layoutCropFrame);
+    };
+    fsChipsEl.appendChild(fb);
+    st.fsCropBtns[c.id] = fb;
   });
+  q('[data-act=crop-cancel]').onclick = function(){ exitCrop(false); };
+  q('[data-act=crop-done]').onclick = function(){
+    exitCrop(true);
+    safeToast(st.adj.crop ? 'Corte aplicado. Salvar grava a cópia.'
+                          : 'Foto inteira, sem corte.');
+  };
 
   /* ações principais */
   st.btnUndo = q('[data-act=undo]');
@@ -1424,7 +1500,7 @@ function buildEditor(item, img){
     }
     renderPreview();
   };
-  q('[data-act=rotate]').onclick = function(){
+  function doRotate(){
     st.adj.rot = (st.adj.rot + 90) % 360;
     /* a proporção travada vale para o resultado: refaz a moldura
        mantendo o centro, senão 9:16 viraria 16:9 ao girar */
@@ -1437,13 +1513,17 @@ function buildEditor(item, img){
     renderPreview();
     if(st.cropMode && typeof requestAnimationFrame === 'function')
       requestAnimationFrame(layoutCropFrame);
-  };
-  q('[data-act=flip]').onclick = function(){
+  }
+  function doFlip(){
     st.adj.flip = !st.adj.flip;
     renderPreview();
     if(st.cropMode && typeof requestAnimationFrame === 'function')
       requestAnimationFrame(layoutCropFrame);
-  };
+  }
+  q('[data-act=rotate]').onclick = doRotate;
+  q('[data-act=crop-rotate]').onclick = doRotate;
+  q('[data-act=flip]').onclick = doFlip;
+  q('[data-act=crop-flip]').onclick = doFlip;
   st.btnUndo.onclick = function(){ doUndo(); };
   q('[data-act=reset]').onclick = function(){ doReset(); };
   st.btnApply.onclick = function(){ doApply(); };
@@ -1460,7 +1540,7 @@ function buildEditor(item, img){
       return;
     }
     st.work = baked;
-    st.cropMode = false;
+    st.cropMode = false; st.cropSnapshot = null;
     st.adj = defaultAdj();
     st.selected = null; st.currentStroke = null;
     syncAll(); renderPreview();
@@ -1475,7 +1555,7 @@ function buildEditor(item, img){
       var ctx = c.getContext('2d');
       if(ctx) ctx.drawImage(im, 0, 0);
       st.work = c;
-      st.cropMode = false;
+      st.cropMode = false; st.cropSnapshot = null;
       st.adj = defaultAdj();
       st.selected = null; st.currentStroke = null;
       syncAll(); renderPreview();
@@ -1487,7 +1567,7 @@ function buildEditor(item, img){
   function doReset(){
     st.work = copyCanvas(st.orig);
     st.undo = [];
-    st.cropMode = false;
+    st.cropMode = false; st.cropSnapshot = null;
     st.adj = defaultAdj();
     st.selected = null; st.currentStroke = null;
     syncAll(); renderPreview();
@@ -1741,7 +1821,9 @@ function buildEditor(item, img){
   st.canvas.addEventListener('contextmenu', function(e){ e.preventDefault(); });
 
   st.onKey = function(e){
-    if(e.key === 'Escape') closeEditor();
+    if(e.key !== 'Escape') return;
+    if(st.cropMode) exitCrop(false);
+    else closeEditor();
   };
   document.addEventListener('keydown', st.onKey, true);
   st.onResize = function(){ layoutCropFrame(); };
@@ -1949,13 +2031,25 @@ function buildEditor(item, img){
 
 /* ---------- globais, sem lançar erro na carga ---------- */
 try{
-  window.LuminaEditor = {openEditor: openEditor, closeEditor: closeEditor};
+  window.LuminaEditor = {
+    openEditor: openEditor, closeEditor: closeEditor,
+    /* voltar do Android: na tela de corte, cancela só a sessão de
+       corte e volta ao editor (não fecha o editor nem perde edições) */
+    handleBack: function(){
+      if(session && session.cropMode && session.exitCrop){
+        session.exitCrop(false);
+        return true;
+      }
+      return false;
+    },
+    isCropping: function(){ return !!(session && session.cropMode); }
+  };
 }catch(e){
   try{ console.warn('LuminaEditor: não foi possível expor o global.', e); }catch(_){}
 }
 try{
   window.LuminaEditorPro = {
-    version: '2.7.1',
+    version: '2.7.2',
     CROP_RATIOS: CROP_RATIOS,
     cropRect: cropRect,
     defaultCropRect: defaultCropRect,
