@@ -668,12 +668,21 @@ public class LuminaMediaPlugin extends Plugin {
     @PluginMethod
     public void trimVideo(final PluginCall call) {
         final String uriStr = call.getString("uri");
-        final long startMs = call.getLong("startMs", 0L);
-        final long endMs = call.getLong("endMs", 0L);
+        /* NÃO usar call.getLong aqui: o PluginCall.getLong do Capacitor só
+           devolve o valor se ele for instanceof Long, mas número inteiro
+           vindo do JS chega do org.json como Integer — getLong devolvia o
+           default 0 para startMs E endMs, e todo corte caía em "trecho
+           inválido" no aparelho (bug v2.7.3). Ler como Number coage
+           Integer/Long/Double corretamente. */
+        final long startMs = numberLong(call, "startMs", 0L);
+        final long endMs = numberLong(call, "endMs", 0L);
         final boolean keepAudio = Boolean.TRUE.equals(call.getBoolean("keepAudio", true));
         String name = call.getString("name");
         if (uriStr == null || uriStr.isEmpty()) { call.reject("uri ausente"); return; }
-        if (endMs <= startMs) { call.reject("Trecho inválido: o fim precisa ser depois do início"); return; }
+        if (endMs <= startMs) {
+            call.reject("Trecho inválido: o fim (" + endMs + " ms) precisa ser depois do início (" + startMs + " ms)");
+            return;
+        }
         if (name == null || name.trim().isEmpty()) name = "Lumina cortado " + System.currentTimeMillis() + ".mp4";
         String safe = sanitizeShareName(name);
         int dot = safe.lastIndexOf('.');
@@ -940,6 +949,22 @@ public class LuminaMediaPlugin extends Plugin {
     }
 
     /** Nome de arquivo seguro dentro do cache: sem barras nem caracteres estranhos. */
+    /**
+     * Lê um número inteiro do payload JS como long, coagindo qualquer
+     * Number (Integer, Long, Double). Necessário porque o
+     * PluginCall.getLong do Capacitor só aceita instanceof Long e
+     * devolve o default para os Integer que o org.json produz a partir
+     * dos números do JavaScript.
+     */
+    private static long numberLong(PluginCall call, String name, long defaultValue) {
+        try {
+            Object value = call.getData().opt(name);
+            if (value instanceof Number) return ((Number) value).longValue();
+            if (value instanceof String) return Long.parseLong(((String) value).trim());
+        } catch (Exception ignored) {}
+        return defaultValue;
+    }
+
     private String sanitizeShareName(String name) {
         String safe = name.replaceAll("[^A-Za-z0-9._-]+", "_");
         if (safe.length() > 100) safe = safe.substring(0, 100);
